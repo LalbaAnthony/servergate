@@ -1,0 +1,52 @@
+"""The rules of policy.py, without a host: host patterns, readable paths, secrets files, docroots."""
+import pytest
+
+from servergate import policy
+from servergate.config import Config
+from servergate.output import Refused
+
+
+def test_defaults_allow_no_host():
+    assert not policy.host_allowed(Config.from_env({}), "acme-prod")
+
+
+def test_host_patterns_are_case_sensitive_globs():
+    config = Config(host_patterns=("acme-*", "beta-prod"))
+    assert policy.host_allowed(config, "acme-prod") and policy.host_allowed(config, "beta-prod")
+    assert not policy.host_allowed(config, "ACME-prod") and not policy.host_allowed(config, "beta-prod-2")
+
+
+def test_path_readable():
+    config = Config(extra_roots=("/srv/app/log/",))
+    assert policy.path_readable(config, "/var/log/nginx/error.log") and policy.path_readable(config, "/var/log")
+    assert policy.path_readable(config, "/srv/app/log/app.log") and policy.path_readable(config, "/etc/php.ini")
+    assert not policy.path_readable(config, "/var/logs/x") and not policy.path_readable(config, "/srv/app/logs/x")
+    assert not policy.path_readable(config, "/etc/php.ini.bak") and not policy.path_readable(config, "/")
+
+
+@pytest.mark.parametrize("path, secret", [
+    ("/var/www/acme/.env", True), ("/var/www/acme/.env.local", True), ("/var/www/acme/wp-config.php", True),
+    ("/var/www/acme/wp-config-sample.php", True), ("/etc/ssl/private/site.key", True), ("/home/x/.ssh/id_ed25519", True),
+    ("/etc/shadow", True), ("/root/.my.cnf", True),
+    ("/var/log/nginx/error.log", False), ("/etc/php/8.3/fpm/php.ini", False), ("/var/log/environment.log", False),
+    ("/etc/nginx/sites-enabled/keys.conf", False),
+])
+def test_secret_file_names(path, secret):
+    assert policy.is_secret_file(path) is secret
+
+
+def test_check_readable_says_why():
+    config = Config()
+    policy.check_readable(config, "/var/log/current", "/var/log/app.log")
+    with pytest.raises(Refused, match="outside the readable roots"):
+        policy.check_readable(config, "/var/log/current", "/etc/passwd")
+    with pytest.raises(Refused, match="secrets file"):
+        policy.check_readable(config, "/var/log/x", "/var/log/.env")
+
+
+def test_check_docroot_needs_a_resolved_configured_docroot():
+    config = Config(wp_docroots=("/var/www/acme/",))
+    policy.check_docroot(config, "/var/www/current", "/var/www/acme")
+    for real in (None, "/var/www", "/var/www/acme/sub", "/var/www/acme2"):
+        with pytest.raises(Refused, match="not a WordPress docroot"):
+            policy.check_docroot(config, "/var/www/x", real)

@@ -5,20 +5,19 @@ then a series of requests that must be refused.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import platform
 import re
 import subprocess
-import sys
 import threading
 from pathlib import Path
 
-from servergate import __version__, command
+from servergate import SERVER_NAME, __version__, command, policy
 from servergate.config import Config, ConfigError
-from servergate.install import SERVER
-from servergate.ssh import SSH
-from servergate.tools import TOOL_NAMES
+from servergate.inventory import Inventory
+from servergate.tools import enabled_tools
 
 TIMEOUT = 180
 
@@ -82,32 +81,30 @@ def run(directory: Path, host: str | None) -> int:
 
     mcp_path = directory / ".mcp.json"
     try:
-        entry = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"][SERVER]
+        entry = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"][SERVER_NAME]
     except (OSError, ValueError, KeyError, TypeError):
-        check(f"{mcp_path} declares the {SERVER!r} server", False)
+        check(f"{mcp_path} declares the {SERVER_NAME!r} server", False)
         print(f"      run here: {command('install --hosts <alias>')}")
         return 1
     argv = [entry["command"], *entry.get("args", [])]
     env_declared = {str(k): str(v) for k, v in entry.get("env", {}).items()}
-    check(f"{mcp_path} declares the {SERVER!r} server", True, " ".join(argv))
+    check(f"{mcp_path} declares the {SERVER_NAME!r} server", True, " ".join(argv))
 
     try:
         config = Config.from_env(env_declared)
     except ConfigError as error:
         check("configuration is valid", False, str(error))
         return 1
-    ssh = SSH(config)
-    allowed = ssh.hosts()
+    inventory = Inventory()
+    allowed = policy.allowed_hosts(config, inventory)
     check("SERVERGATE_HOSTS selects at least one alias of ~/.ssh/config", bool(allowed),
           env_declared.get("SERVERGATE_HOSTS", "(unset)"))
     for alias in allowed:
-        effective = ssh.effective(alias)
-        user = effective.get("user", "?")
-        where = f"{user}@{effective.get('hostname', '?')}"
-        if user == "root" and not config.allow_root:
-            print(f"SKIP  host {alias}  ->  {where} (root login: left out; install with --allow-root to include it)")
+        info = inventory.describe(alias)
+        if info.is_root and not config.allow_root:
+            print(f"SKIP  host {alias}  ->  {info.where} (root login: left out; install with --allow-root to include it)")
         else:
-            check(f"host {alias}", bool(effective), where)
+            check(f"host {alias}", info.resolved, info.where)
     if host and host not in allowed:
         check(f"--host {host} is allowed in this repository", False, "allowed: " + (", ".join(allowed) or "none"))
         return 1
@@ -118,11 +115,12 @@ def run(directory: Path, host: str | None) -> int:
         info = client.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
                                           "clientInfo": {"name": "servergate-doctor", "version": __version__}})
         client.send("notifications/initialized", notify=True)
-        check("MCP handshake", info["serverInfo"]["name"] == SERVER, f"protocol {info['protocolVersion']}")
+        check("MCP handshake", info["serverInfo"]["name"] == SERVER_NAME, f"protocol {info['protocolVersion']}")
         tools = sorted(tool["name"] for tool in client.send("tools/list", {})["tools"])
-        check("tools are listed", set(TOOL_NAMES) <= set(tools), ", ".join(tools))
+        expected = {spec.name for spec in enabled_tools(config)}
+        check("tools are listed", expected <= set(tools), ", ".join(tools))
         listed = re.findall(r"[A-Za-z0-9._-]+", client.call("list_hosts")[0])
-        check("list_hosts returns the usable aliases", sorted(listed) == sorted(ssh.usable_hosts()),
+        check("list_hosts returns the usable aliases", sorted(listed) == sorted(policy.usable_hosts(config, inventory)),
               ", ".join(listed) or "none")
 
         if host:
@@ -158,9 +156,12 @@ def run(directory: Path, host: str | None) -> int:
     return 1 if failures else 0
 
 
-def main(directory: str, host: str | None) -> int:
-    return run(Path(directory).resolve(), host)
+def register(subparsers: argparse._SubParsersAction) -> None:
+    parser = subparsers.add_parser("doctor", help="check the setup declared in a repository's .mcp.json")
+    parser.add_argument("--host", metavar="ALIAS", help="also run live, read-only checks against this host")
+    parser.add_argument("--dir", default=".", help="repository to check (default: current directory)")
+    parser.set_defaults(handler=main)
 
 
-if __name__ == "__main__":
-    sys.exit(main(".", sys.argv[1] if len(sys.argv) > 1 else None))
+def main(args: argparse.Namespace) -> int:
+    return run(Path(args.dir).resolve(), args.host)

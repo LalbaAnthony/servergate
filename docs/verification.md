@@ -28,6 +28,18 @@ Environment: Windows 11, uv 0.13.13, CPython 3.14.6. No host contacted, no `doct
 
 Not run: the release workflow itself on GitHub, `actionlint` on the workflow files, and a bump that writes and commits (only dry runs).
 
+### Package layout: `script.py`, tool registry, `policy.py`, `inventory.py`, `commands/`
+
+| Run                                                                                                  | Result                                                                    |
+| ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `uv run pytest`, `mcp` 2.3.0                                                                         | 182 passed, 3 skipped                                                     |
+| `uv run --with "mcp>=1.30,<2" pytest`                                                                | `mcp` 1.30.0: 182 passed, 3 skipped                                       |
+| `uvx ruff check --select F,E9 src tests`                                                             | No finding                                                                |
+| `uv run servergate --help`, `install --help`, `doctor --help`, `--version`                           | The four commands with their options; `servergate 0.1.0`                  |
+| Text of the script tables, `OVERVIEW` and the active-lines fragments against the previous `tools.py` | Identical; `readlink`, `ls`, `grep`, `tail` and `wp` are pinned by tests  |
+
+Not run: `servergate doctor`, against any host; `uvx --from <checkout>`; the three POSIX `sh` script tests (skipped on Windows).
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.

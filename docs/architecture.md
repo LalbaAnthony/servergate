@@ -18,25 +18,36 @@ Developer machine                                                 Server
 ## A call, step by step
 
 1. The agent calls a tool, for example `php_ini(host="acme-prod", sapi="fpm", grep="memory_limit")`.
-2. The MCP SDK validates the arguments against the tool schema. A `sapi` outside the enumeration is rejected before any code of this package runs.
-3. `SSH.refusal()` checks the host before any connection: `SERVERGATE_HOSTS` is set, the alias exists in `~/.ssh/config` and matches, and `ssh -G <alias>` does not resolve to `root` (unless allowed).
-4. `SSH.run()` executes `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -- <alias> sh -c '<script>'` with no standard input and a 30 s timeout.
-5. The script, host and exit code are appended to the audit log. Refusals are logged too.
-6. `SSH.text()` redacts recognised secrets, clips the output at 60,000 characters and prefixes `exit N` on failure.
-7. `grep`, where the tool has it, is applied on the developer machine. Only `read_config_or_log` sends its search string to the host, quoted, as a fixed string.
+2. The MCP SDK validates the arguments against the tool schema, built from the tool function's annotations. A `sapi` outside the enumeration is rejected before any code of this package runs.
+3. The tool picks its `Script` constant and fills its placeholders with `Script.render()`, which quotes every string.
+4. `policy.check_host()` checks the host before any connection: `SERVERGATE_HOSTS` is set, the alias exists in `~/.ssh/config` and matches, and `ssh -G <alias>` does not resolve to `root` (unless allowed). A refusal raises `Refused`.
+5. `SSH` executes `ssh -T -o BatchMode=yes -o ConnectTimeout=8 -- <alias> sh -c '<script>'` with no standard input and a 30 s timeout.
+6. The script, host and exit code are appended to the audit log. Refusals are logged too.
+7. `SSH.text()` redacts recognised secrets, clips the output at 60,000 characters and prefixes `exit N` on failure.
+8. `grep`, where the tool has it, is applied on the developer machine. Only `read_config_or_log` sends its search string to the host, quoted, as a fixed string.
+9. A `Refused` or `NotFound` raised at any step is turned into its `REFUSED: ...` or `NOT FOUND: ...` text by the tool registry.
 
 ## Modules
 
-| Module        | Role                                                                                                 |
-| ------------- | ---------------------------------------------------------------------------------------------------- |
-| `__init__.py` | Version; `REPOSITORY`, where servergate is published; `SPEC`, its release tag, pinned by `install`   |
-| `config.py`   | Reads `SERVERGATE_*`, validates directories, answers "is this host allowed", "is this path readable" |
-| `ssh.py`      | Aliases from `~/.ssh/config` (with `Include`), host checks, the single `subprocess` call, audit log  |
-| `redact.py`   | Secret patterns for output, secret file names, clipping                                              |
-| `tools.py`    | The remote scripts (constants) and the tools; `create_server()` registers them                       |
-| `install.py`  | Merges `.mcp.json`, `.claude/settings.json` and the `CLAUDE.md` section                              |
-| `doctor.py`   | Minimal MCP client over stdio; starts the server as `.mcp.json` declares it and checks it            |
-| `cli.py`      | `servergate serve`, `install`, `doctor`, `hosts`                                                     |
+| Module                  | Role                                                                                                                  |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `__init__.py`           | Version; `REPOSITORY`, where servergate is published; `SPEC`, its release tag, pinned by `install`; `SERVER_NAME`     |
+| `config.py`             | Reads `SERVERGATE_*` and validates directories                                                                        |
+| `policy.py`             | Every refusal rule: allowed hosts and root logins, readable roots, secrets files by name, WordPress docroots          |
+| `inventory.py`          | Aliases from `~/.ssh/config` (with `Include`) and what `ssh -G` resolves them to; never connects                      |
+| `script.py`             | `Script`, a remote script constant, and `render()`, the only way a value enters one                                   |
+| `ssh.py`                | The single place a remote command runs: `SSH.text()` for tool output, `SSH.resolve()` for paths; audit log            |
+| `output.py`             | `Refused`, `NotFound` and `exit N`; secret redaction, clipping, the local `grep` filter                               |
+| `tools/registry.py`     | `@tool`, `Context`, the registry that the server, `doctor` and the tests read                                         |
+| `tools/<family>.py`     | One module per family of tools (`hosts`, `system`, `php`, `web_server`, `files`, `wordpress`) with its `Script`s      |
+| `server.py`             | Builds the MCP server from the tools the configuration enables                                                        |
+| `commands/install.py`   | Merges `.mcp.json`, `.claude/settings.json` and the `CLAUDE.md` section                                               |
+| `commands/doctor.py`    | Minimal MCP client over stdio; starts the server as `.mcp.json` declares it and checks it                             |
+| `commands/serve.py`     | Starts the server on stdio                                                                                            |
+| `commands/hosts.py`     | Lists the aliases of `~/.ssh/config` with their login                                                                 |
+| `cli.py`                | Wires the commands into `servergate serve`, `install`, `doctor`, `hosts`                                              |
+
+`tests/test_structure.py` keeps the layout honest: a `Script` is never built inside a function (so the write tripwire, which collects module constants, sees every script), only `Script.render()` builds a `Rendered` script, nothing outside `ssh.py` reaches the raw runner, and only `ssh.py`, `inventory.py` and `commands/doctor.py` start processes.
 
 ## Tools
 

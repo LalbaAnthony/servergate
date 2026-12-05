@@ -7,18 +7,19 @@ Three files are created or merged, never overwritten wholesale:
 """
 from __future__ import annotations
 
+import argparse
 import fnmatch
 import json
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from servergate import SPEC
-from servergate.config import Config, normalize_dir
-from servergate.ssh import ALIAS, SSH, ssh_config_aliases
+from servergate import SERVER_NAME, SPEC, command
+from servergate.config import ConfigError, normalize_dir, split_list
+from servergate.inventory import ALIAS, Inventory
 
-SERVER = "servergate"
-ALLOW_RULE = "mcp__servergate__*"
+ALLOW_RULE = f"mcp__{SERVER_NAME}__*"
 DENY_SSH_RULES = ("Bash(ssh *)", "Bash(scp *)", "Bash(sftp *)", "Bash(rsync *)")
 BLOCK = re.compile(r"<!-- servergate:start -->.*?<!-- servergate:end -->\n?", re.S)
 PATTERN = re.compile(r"^[A-Za-z0-9*?\[\]][A-Za-z0-9._*?\[\]-]{0,62}$")
@@ -99,12 +100,12 @@ def _add_rules(settings: dict, key: str, rules: tuple[str, ...]) -> None:
     current += [rule for rule in rules if rule not in current]
 
 
-def validate(opts: Options) -> list[str]:
+def validate(opts: Options, inventory: Inventory | None = None) -> list[str]:
     """Check the options against ~/.ssh/config. Returns notes for the user; raises on a blocking problem."""
     if not opts.hosts:
         raise InstallError("--hosts is required: name the ssh aliases this repository may inspect")
-    known = ssh_config_aliases()
-    ssh = SSH(Config(host_patterns=tuple(opts.hosts), allow_root=True))
+    inventory = inventory or Inventory()
+    known = inventory.aliases()
     notes = []
     for pattern in opts.hosts:
         if not PATTERN.match(pattern):
@@ -115,12 +116,11 @@ def validate(opts: Options) -> list[str]:
         if not matches:
             notes.append(f"warning: pattern {pattern!r} matches no alias of ~/.ssh/config yet")
         for alias in matches:
-            effective = ssh.effective(alias)
-            user, hostname = effective.get("user", "?"), effective.get("hostname", "?")
-            line = f"host {alias}: {user}@{hostname}"
-            if user == "root" and not opts.allow_root:
+            info = inventory.describe(alias)
+            line = f"host {alias}: {info.where}"
+            if info.is_root and not opts.allow_root:
                 if alias == pattern:
-                    raise InstallError(f"{alias!r} logs in as root ({user}@{hostname}). Name a non-root alias, "
+                    raise InstallError(f"{alias!r} logs in as root ({info.where}). Name a non-root alias, "
                                        "or pass --allow-root if that is really what you want")
                 line += "   <- root login: left out at run time (no --allow-root)"
             notes.append(line)
@@ -137,9 +137,9 @@ def install(directory: Path, opts: Options) -> list[str]:
     settings = _load_json(settings_path)        # both parsed before anything is written
     entry = server_entry(opts)
 
-    mcp.setdefault("mcpServers", {})[SERVER] = entry
+    mcp.setdefault("mcpServers", {})[SERVER_NAME] = entry
     _write_json(mcp_path, mcp)
-    done = [f"{mcp_path}: server {SERVER!r} -> {entry['command']} {' '.join(entry['args'])}"]
+    done = [f"{mcp_path}: server {SERVER_NAME!r} -> {entry['command']} {' '.join(entry['args'])}"]
 
     if opts.permissions:
         _add_rules(settings, "allow", (ALLOW_RULE,))
@@ -158,3 +158,41 @@ def install(directory: Path, opts: Options) -> list[str]:
     claude_md.write_text(text, encoding="utf-8")
     done.append(f"{claude_md}: servergate section written")
     return done
+
+
+def register(subparsers: argparse._SubParsersAction) -> None:
+    parser = subparsers.add_parser("install", help="configure a repository so its agent can use servergate")
+    parser.add_argument("--hosts", required=True, metavar="ALIAS[,ALIAS...]",
+                        help="ssh aliases (or glob patterns) this repository may inspect")
+    parser.add_argument("--read-root", action="append", default=[], metavar="DIR",
+                        help="extra readable directory on the hosts, e.g. an application log folder (repeatable)")
+    parser.add_argument("--wp-docroot", action="append", default=[], metavar="DIR",
+                        help="enable the wordpress tool for this docroot (repeatable); WP-CLI runs the site's code")
+    parser.add_argument("--allow-root", action="store_true", help="accept aliases that log in as root")
+    parser.add_argument("--no-permissions", action="store_true",
+                        help="do not add the allow rule: Claude Code will ask before each tool call")
+    parser.add_argument("--deny-ssh", action="store_true",
+                        help="also deny raw ssh, scp, sftp and rsync commands in this repository")
+    parser.add_argument("--source", metavar="SPEC",
+                        help=f"package spec the server starts from with `uvx --from` (a git URL or a path); "
+                             f"default: the release tag of this version, {SPEC}")
+    parser.add_argument("--dir", default=".", help="repository to configure (default: current directory)")
+    parser.set_defaults(handler=main)
+
+
+def main(args: argparse.Namespace) -> int:
+    opts = Options(hosts=list(split_list(args.hosts)), extra_roots=args.read_root, wp_docroots=args.wp_docroot,
+                   allow_root=args.allow_root, permissions=not args.no_permissions, deny_ssh=args.deny_ssh,
+                   source=args.source)
+    try:
+        notes = validate(opts)
+        written = install(Path(args.dir).resolve(), opts)
+    except (InstallError, ConfigError) as error:
+        print(f"servergate install: {error}", file=sys.stderr)
+        return 1
+    print("\n".join(notes + written))
+    print("\nNext:"
+          "\n  1. live, read-only check of this setup:"
+          "\n     " + command("doctor --host <alias>", opts.spec) +
+          "\n  2. restart Claude Code in this folder and approve the 'servergate' server")
+    return 0

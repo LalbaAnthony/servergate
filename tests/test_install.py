@@ -5,7 +5,7 @@ import pytest
 
 from servergate import SPEC
 from servergate.cli import main
-from servergate.install import InstallError, Options, install, validate
+from servergate.commands.install import InstallError, Options, install, validate
 
 
 def read(path):

@@ -1,0 +1,72 @@
+"""What a tool hands back: the status replies, and the filters every remote output goes through.
+
+A reply that is not data starts with `REFUSED`, `NOT FOUND` or `exit N`. The first two are raised as `Refused` and
+`NotFound` anywhere below a tool; the tool registry turns them into their text. `exit N` prefixes the output of a
+remote command that failed.
+
+Redaction is best-effort masking of secrets: a heuristic, not a guarantee (docs/security.md).
+"""
+from __future__ import annotations
+
+import re
+
+
+class Reply(Exception):
+    """A reply that is not data. Its text is `<PREFIX>: <message>`."""
+
+    prefix = ""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+    def __str__(self) -> str:
+        return f"{self.prefix}: {self.message}"
+
+
+class Refused(Reply):
+    """Policy said no: host, path, secrets file, docroot. Final: the agent must not look for another route."""
+
+    prefix = "REFUSED"
+
+
+class NotFound(Reply):
+    """The thing is not on this host."""
+
+    prefix = "NOT FOUND"
+
+
+def failure(rc: int, output: str) -> str:
+    """The reply for a remote command that exited with `rc`."""
+    return f"exit {rc}\n{output}"
+
+
+STATUS_PREFIXES = (Refused.prefix, NotFound.prefix, "exit ")
+
+# A key name that suggests a secret, then a separator, then the value (quoted, or up to the next delimiter).
+SECRET = re.compile(
+    r"""(?ix)
+    ( (?:pass(?:word|wd)?|secret|token|\w*_key|salt|authorization|credential) \w* ['"\]]* [\s,=:>]+ )
+    (?: '[^']*' | "[^"]*" | [^\s,;)]+ )
+    """
+)
+MAX_OUTPUT = 60_000
+TRUNCATED_PREFIX = "[truncated"
+TRUNCATED = "\n" + TRUNCATED_PREFIX + ": output exceeded {limit} characters; narrow it with `grep` or fewer lines]"
+
+
+def redact(text: str) -> str:
+    return SECRET.sub(r"\1[REDACTED]", text)
+
+
+def clip(text: str, limit: int = MAX_OUTPUT) -> str:
+    return text if len(text) <= limit else text[:limit] + TRUNCATED.format(limit=limit)
+
+
+def keep(text: str, grep: str) -> str:
+    """Local, case-insensitive line filter. Status lines (NOT FOUND, exit N, truncation) always pass."""
+    if not grep:
+        return text
+    lines = [line for line in text.splitlines()
+             if grep.lower() in line.lower() or line.startswith((*STATUS_PREFIXES, TRUNCATED_PREFIX))]
+    return "\n".join(lines) if lines else f"no line contains {grep!r}"

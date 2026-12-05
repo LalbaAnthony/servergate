@@ -25,26 +25,28 @@ So every line that builds a remote command is security code. A defect there beco
 ## Invariants
 
 1. **No free-form command.** No tool parameter is a command, a fragment of one, or an option.
-2. **Fixed scripts.** Every remote script is a constant in `tools.py`.
-3. **Neutralised variables.** A path or search string goes through `shlex.quote`. A choice is a `Literal`. A number is cast to `int` and bounded.
-4. **Host is a known, allowed alias.** Checked before any connection. `--` precedes the alias on the `ssh` command line.
+2. **Fixed scripts.** Every remote script is a module-level `Script` constant. `SSH` runs only a `Rendered` script, which only `Script.render()` builds; `tests/test_structure.py` fails on a `Script` built inside a function or a `Rendered` built anywhere else.
+3. **Neutralised variables.** A value enters a script only through `Script.render()`, which passes a `str` through `shlex.quote`, writes an `int` as a number and refuses any other type. A choice is a `Literal` that selects a constant. A number is cast to `int` and bounded by the tool.
+4. **Host is a known, allowed alias.** `policy.check_host()` runs before any connection. `--` precedes the alias on the `ssh` command line.
 5. **No host by default.** With `SERVERGATE_HOSTS` unset, every call is refused.
 6. **No root by default.** An alias that `ssh -G` resolves to `root` is refused, and so is one that cannot be resolved.
 7. **Resolve, check, then read the resolved path.** `readlink -f` runs on the host; the result must sit under a readable root and must not be a secrets file by name.
-8. **Filtered output.** Everything a tool returns went through `SSH.text()`: redaction, clipping, audit. The raw `SSH.run()` is used only to resolve paths, whose output is never returned.
+8. **Filtered output.** Everything a tool returns went through `SSH.text()`: redaction, clipping, audit. The raw runner `SSH._run()` is private to `ssh.py`; its only other caller is `SSH.resolve()`, whose output is a path that is checked, never returned. `tests/test_structure.py` fails on a use of `_run` outside `ssh.py`.
 9. **Pure reads.** A script creates nothing on the host: no pid file, lock, cache or temporary file.
 10. **Application code is opt-in.** A tool that executes the site's code is disabled unless configured.
 
 ## Checklist for adding or changing a tool
 
-- [ ] The script is a constant. Its variable parts follow invariant 3.
+- [ ] The tool is a function decorated with `@tool` in a module of `src/servergate/tools/`; an opt-in tool passes `enabled=`.
+- [ ] The script is a module-level `Script` constant of that module. Its variable parts follow invariant 3.
+- [ ] A refusal is a `policy.py` rule that raises `Refused`, not a string built in the tool.
 - [ ] You read the manual page of every command and option: none writes, deletes, or runs another program.
 - [ ] You checked wrappers too. `nginx -T` opens its pid file. Debian's `apache2ctl` creates run and lock directories before any sub-command. Reading the configuration files directly avoids both.
 - [ ] The command does not execute application code. If it must, the tool is off by default and scoped by configuration.
 - [ ] Output goes through `SSH.text()`.
-- [ ] `tests/test_tools.py::test_no_script_writes_or_calls_an_impure_command` still passes without editing its forbidden list.
+- [ ] `tests/test_tools.py::test_no_script_writes_or_calls_an_impure_command` still passes without editing its forbidden list. It collects every `Script` constant of the package by itself.
 - [ ] An offline test covers the normal case, a hostile input and the refusal.
-- [ ] `doctor.py` checks the refusal if the tool introduces a new kind.
+- [ ] `commands/doctor.py` checks the refusal if the tool introduces a new kind.
 - [ ] The tool table in `docs/architecture.md` is updated.
 
 ## Known limits

@@ -1,9 +1,11 @@
 """Which hosts can be reached, and how the ssh command line is built."""
 import json
+import subprocess
 
 import pytest
 
-from servergate.ssh import PREAMBLE, ssh_config_aliases
+from servergate.inventory import HostInfo, Inventory, ssh_config_aliases
+from servergate.ssh import PREAMBLE
 
 
 def test_no_host_is_reachable_until_one_is_configured(make_tools, host):
@@ -93,3 +95,22 @@ def test_aliases_are_read_from_ssh_config_with_includes(tmp_path):
 
 def test_missing_ssh_config_means_no_alias(tmp_path):
     assert ssh_config_aliases(tmp_path) == []
+
+
+def test_inventory_describes_an_alias_once_without_connecting(home):
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if argv[-1] == "ghost":
+            return subprocess.CompletedProcess(argv, 255, stdout="", stderr="no such host")
+        return subprocess.CompletedProcess(argv, 0, stdout="user root\nhostname 203.0.113.10\n", stderr="")
+
+    inventory = Inventory(home, run=run)
+    assert inventory.aliases() == []
+    info = inventory.describe("acme-root")
+    assert info == HostInfo("acme-root", "root", "203.0.113.10") and info.is_root and info.where == "root@203.0.113.10"
+    inventory.describe("acme-root")
+    assert calls == [["ssh", "-G", "--", "acme-root"]]
+    ghost = inventory.describe("ghost")
+    assert not ghost.resolved and not ghost.is_root and ghost.where == "?@?"

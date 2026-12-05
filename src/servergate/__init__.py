@@ -11,6 +11,9 @@ REPOSITORY = "git+https://github.com/LalbaAnthony/servergate.git"
 # The release tag of this code: what `servergate install` pins in .mcp.json unless --source says otherwise.
 SPEC = f"{REPOSITORY}@v{__version__}"
 
+# The name of the MCP server: its key in .mcp.json, the prefix of its tools in Claude Code, its serverInfo name.
+SERVER_NAME = "servergate"
+
 
 def command(arguments: str, spec: str = SPEC) -> str:
     """The command line that runs `servergate <arguments>` from `spec` through uvx, for messages to the user."""

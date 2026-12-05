@@ -1,19 +1,35 @@
-"""Offline test support: the ssh client is replaced by FakeHost. No test opens a network connection."""
+"""Offline test support. No test opens a network connection.
+
+Every test runs with an empty home directory (no ~/.ssh/config) and fails if it starts a real ssh, scp, sftp or
+rsync. The `host` fixture adds the aliases of ALIASES to that home and answers every `ssh` with FakeHost; the tools
+receive it as their runner, and the command line reaches it through `subprocess.run`.
+"""
 from __future__ import annotations
 
 import posixpath
 import shlex
 import subprocess
+from pathlib import PurePath
 
 import pytest
 
-import servergate.install
-import servergate.ssh
 from servergate.config import Config
-from servergate.ssh import PREAMBLE
-from servergate.tools import Tools
+from servergate.inventory import Inventory
+from servergate.ssh import PREAMBLE, SSH
+from servergate.tools import Context, registered
 
 ALIASES = ["acme-preprod", "acme-prod", "acme-root", "other-prod"]
+NETWORK_CLIENTS = {"ssh", "scp", "sftp", "rsync"}
+
+
+class Toolbox:
+    """Every registered tool, enabled or not, bound to one context and called as the MCP server calls it."""
+
+    def __init__(self, context: Context) -> None:
+        self.config = context.config
+        self.ssh = context.ssh
+        for spec in registered():
+            setattr(self, spec.name, spec.bind(context))
 
 
 class FakeHost:
@@ -47,7 +63,10 @@ class FakeHost:
     def answer(self, script: str) -> tuple[int, str]:
         if script in self.scripts:
             return self.scripts[script]
-        words = shlex.split(script)
+        try:
+            words = shlex.split(script)
+        except ValueError:   # multi-line scripts such as OVERVIEW: only answered through `scripts`
+            return 127, "command not found"
         if words[:3] == ["readlink", "-f", "--"]:
             path = words[3]
             if path in self.missing:
@@ -66,24 +85,43 @@ class FakeHost:
         return 127, "command not found"
 
     def commands(self) -> list[str]:
-        return [shlex.split(script)[0] for script in self.calls]
+        return [script.split()[0] for script in self.calls]
+
+
+@pytest.fixture(autouse=True)
+def home(monkeypatch, tmp_path_factory):
+    """An empty home directory, and no real network client, for every test."""
+    directory = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(directory))          # Path.home() on POSIX
+    monkeypatch.setenv("USERPROFILE", str(directory))   # Path.home() on Windows
+    real_run = subprocess.run
+
+    def guarded_run(argv, *args, **kwargs):
+        program = PurePath(str(argv[0])).name.lower().removesuffix(".exe") if argv else ""
+        if program in NETWORK_CLIENTS:
+            raise AssertionError(f"a test tried to start a real {program!r}: {argv}")
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", guarded_run)
+    return directory
 
 
 @pytest.fixture
-def host(monkeypatch, tmp_path):
+def host(monkeypatch, home):
     fake = FakeHost()
-    monkeypatch.setattr(servergate.ssh.subprocess, "run", fake.run)
-    monkeypatch.setattr(servergate.ssh, "ssh_config_aliases", lambda home=None: list(ALIASES))
-    monkeypatch.setattr(servergate.install, "ssh_config_aliases", lambda home=None: list(ALIASES))
+    (home / ".ssh").mkdir()
+    (home / ".ssh" / "config").write_text("".join(f"Host {alias}\n  HostName 203.0.113.10\n" for alias in ALIASES))
+    monkeypatch.setattr(subprocess, "run", fake.run)   # for code that builds its own Inventory (the CLI)
     monkeypatch.delenv("SSH_ASKPASS", raising=False)
     return fake
 
 
 @pytest.fixture
-def make_tools(host, tmp_path):
-    def build(**overrides) -> Tools:
+def make_tools(host, home, tmp_path):
+    def build(**overrides) -> Toolbox:
         settings = {"host_patterns": ("acme-*",), "audit_path": tmp_path / "audit.jsonl", **overrides}
-        return Tools(Config(**settings))
+        config = Config(**settings)
+        return Toolbox(Context(config, SSH(config, Inventory(home, run=host.run), run=host.run)))
     return build
 
 

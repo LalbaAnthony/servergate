@@ -7,9 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from servergate import REPOSITORY, SPEC, __version__, command, doctor
+from servergate import REPOSITORY, SPEC, __version__, command
 from servergate.cli import main
-from servergate.install import Options, install
+from servergate.commands import doctor
+from servergate.commands.install import Options, install
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = [ROOT / "README.md", ROOT / "CLAUDE.md", *sorted((ROOT / "docs").glob("*.md"))]

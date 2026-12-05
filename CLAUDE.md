@@ -14,25 +14,27 @@ An MCP server that gives a coding agent typed, scoped access to PHP/WordPress se
 
 ## Layout
 
-- `src/servergate/__init__.py`: version, `REPOSITORY` (the only place that names where servergate is published), `SPEC` (its release tag) and `command()` for printed `uvx` lines.
-- `src/servergate/config.py`: `SERVERGATE_*` environment, host and path policy.
-- `src/servergate/ssh.py`: aliases from `~/.ssh/config`, host checks, the single place a remote command runs, audit log.
-- `src/servergate/redact.py`: secret patterns, secret file names, clipping.
-- `src/servergate/tools.py`: the remote scripts (constants) and the MCP tools.
-- `src/servergate/install.py`: `servergate install`, which wires the server into another repository.
-- `src/servergate/doctor.py`: `servergate doctor`, an end-to-end check over the MCP protocol.
-- `src/servergate/cli.py`: command line.
-- `tests/`: offline tests; `conftest.py` holds the fake host.
+- `src/servergate/__init__.py`: version, `REPOSITORY` (the only place that names where servergate is published), `SPEC` (its release tag), `SERVER_NAME` and `command()` for printed `uvx` lines.
+- `src/servergate/config.py`: `SERVERGATE_*` environment parsing only.
+- `src/servergate/policy.py`: every refusal rule: hosts, readable roots, secret file names, docroots.
+- `src/servergate/inventory.py`: aliases from `~/.ssh/config` and `ssh -G`; never connects.
+- `src/servergate/script.py`: `Script` constants and `render()`, the only way a value enters a remote script.
+- `src/servergate/ssh.py`: the single place a remote command runs (`SSH.text`, `SSH.resolve`), audit log.
+- `src/servergate/output.py`: `Refused`, `NotFound`, `exit N`, redaction, clipping, the local `grep` filter.
+- `src/servergate/tools/`: one module per family of MCP tools, each with its `Script` constants; `registry.py` holds `@tool`.
+- `src/servergate/server.py`: the MCP server built from the registry.
+- `src/servergate/commands/`: one module per CLI command (`serve`, `install`, `doctor`, `hosts`); `cli.py` wires them.
+- `tests/`: offline tests, one file per module; `conftest.py` holds the fake host and the offline guard; `test_structure.py` checks the layout rules below.
 - `.github/workflows/`: `release.flow.yml` runs `tests.inc.yml`, then releases on every push to `main`.
 - `docs/`: install, architecture, security, development, verification.
 
 ## Invariants
 
-The SSH account keeps all its rights on the server. The code in `ssh.py` and `tools.py` is the only barrier. Full list and checklist: `docs/security.md`.
+The SSH account keeps all its rights on the server. The code in `script.py`, `ssh.py`, `policy.py` and `tools/` is the only barrier. Full list and checklist: `docs/security.md`.
 
 1. No tool accepts a command, a fragment of one, or an option.
-2. Every remote script is a constant in `tools.py`.
-3. A variable part is a `Literal`, a bounded `int`, or goes through `shlex.quote`.
+2. Every remote script is a module-level `Script` constant; `SSH` runs nothing else.
+3. A variable part is a `Literal` choosing among constants, or a value given to `Script.render()`: a bounded `int`, or a `str` it quotes.
 4. No host is reachable unless `SERVERGATE_HOSTS` allows it; root logins are refused by default.
 5. A path is resolved on the host, checked, and only the resolved path is read.
 6. Every returned output goes through `SSH.text()`.
@@ -57,6 +59,7 @@ The SSH account keeps all its rights on the server. The code in `ssh.py` and `to
 - A live check from a checkout passes `--source <checkout>`; without it, `install` pins the last release and the check tests that instead.
 - Keep `src/**/*.py` in the `cache-keys` of `pyproject.toml`: without it, `uvx --from <checkout>` runs a stale build.
 - Python 3.10 or later. Remote scripts are POSIX `sh`.
-- Every change to `ssh.py` or `tools.py` comes with an offline test.
-- A reply that is not data starts with `REFUSED`, `NOT FOUND` or `exit N`.
+- Every change to `script.py`, `ssh.py`, `policy.py` or `tools/` comes with an offline test.
+- A reply that is not data starts with `REFUSED`, `NOT FOUND` or `exit N`: raise `Refused` or `NotFound` below a tool, never return the text yourself.
+- A new tool is a function decorated with `@tool` in a module of `tools/`, imported in `tools/__init__.py`; nothing else lists tools.
 - When behaviour changes, update `README.md` and `docs/architecture.md` (the release writes `CHANGELOG.md`); record what you ran in `docs/verification.md`.

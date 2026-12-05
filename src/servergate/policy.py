@@ -1,0 +1,98 @@
+"""What servergate refuses. Every rule that decides whether a host, a path or a docroot may be used lives here.
+
+The facts come from elsewhere: the inventory (aliases, `ssh -G`) and paths already resolved on the host. A refusal
+is raised as `Refused` and reaches the agent as `REFUSED: ...`. docs/security.md lists the invariants.
+"""
+from __future__ import annotations
+
+import fnmatch
+import re
+
+from servergate import command
+from servergate.config import Config
+from servergate.inventory import ALIAS, Inventory
+from servergate.output import Refused
+
+# Directories (trailing slash) and exact files the read tools may open on a target.
+DEFAULT_ROOTS = ("/etc/nginx/", "/etc/apache2/", "/etc/httpd/", "/etc/php/", "/etc/php.d/", "/etc/php-fpm.d/",
+                 "/var/log/")
+DEFAULT_FILES = ("/etc/php.ini", "/etc/php-fpm.conf")
+
+# Files refused by name wherever they live, even under a readable root.
+SECRET_FILE = re.compile(
+    r"""(?ix) (?:^|/) (?:
+        \.env[^/]* | wp-config[^/]*\.php | \.htpasswd | \.my\.cnf | \.pgpass | \.netrc | auth\.json
+        | id_(?:rsa|dsa|ecdsa|ed25519)[^/]* | [^/]*\.(?:pem|key|p12|pfx|kdbx) | g?shadow-?
+    ) $"""
+)
+
+
+# -- hosts ---------------------------------------------------------------------------------------------------
+
+def host_allowed(config: Config, alias: str) -> bool:
+    """`alias` matches SERVERGATE_HOSTS (exact aliases or case-sensitive glob patterns)."""
+    return any(fnmatch.fnmatchcase(alias, pattern) for pattern in config.host_patterns)
+
+
+def allowed_hosts(config: Config, inventory: Inventory) -> list[str]:
+    """Aliases that exist in ~/.ssh/config AND match SERVERGATE_HOSTS."""
+    return [alias for alias in inventory.aliases() if host_allowed(config, alias)]
+
+
+def check_host(config: Config, inventory: Inventory, host: str) -> None:
+    """Raise Refused unless `host` may be reached. Runs before any connection."""
+    if not config.host_patterns:
+        raise Refused("no host is allowed. SERVERGATE_HOSTS is empty; "
+                      f"run `{command('install --hosts <alias>')}` in the repository")
+    if not ALIAS.match(host) or host not in allowed_hosts(config, inventory):
+        raise Refused(f"host {host!r} is not allowed here; call list_hosts")
+    if not config.allow_root:
+        info = inventory.describe(host)
+        if not info.resolved:
+            raise Refused(f"cannot determine the login user of {host!r} (`ssh -G` failed)")
+        if info.is_root:
+            raise Refused(f"{host!r} logs in as root. Use a non-root alias, "
+                          f"or set SERVERGATE_ALLOW_ROOT=1 (`{command('install --hosts <alias> --allow-root')}`)")
+
+
+def usable_hosts(config: Config, inventory: Inventory) -> list[str]:
+    """The allowed aliases a tool call would actually accept (root logins left out unless allowed)."""
+    usable = []
+    for alias in allowed_hosts(config, inventory):
+        try:
+            check_host(config, inventory, alias)
+        except Refused:
+            continue
+        usable.append(alias)
+    return usable
+
+
+# -- paths ---------------------------------------------------------------------------------------------------
+
+def readable_roots(config: Config) -> tuple[str, ...]:
+    return DEFAULT_ROOTS + config.extra_roots
+
+
+def is_secret_file(path: str) -> bool:
+    return bool(SECRET_FILE.search(path))
+
+
+def path_readable(config: Config, real: str) -> bool:
+    """`real` is a path already resolved on the target (no '..', no symlink)."""
+    return real in DEFAULT_FILES or any(real.startswith(root) or real + "/" == root
+                                        for root in readable_roots(config))
+
+
+def check_readable(config: Config, asked: str, real: str) -> None:
+    """Raise Refused unless the resolved path `real` (asked as `asked`) may be read."""
+    if not path_readable(config, real):
+        allowed = ", ".join(readable_roots(config) + DEFAULT_FILES)
+        raise Refused(f"{asked!r} is outside the readable roots: {allowed}")
+    if is_secret_file(real):
+        raise Refused(f"{asked!r} is a secrets file by name; it is never read")
+
+
+def check_docroot(config: Config, asked: str, real: str | None) -> None:
+    """Raise Refused unless the resolved path `real` is a configured WordPress docroot. None: it did not resolve."""
+    if real is None or real + "/" not in config.wp_docroots:
+        raise Refused(f"{asked!r} is not a WordPress docroot configured for this repository")

@@ -14,16 +14,21 @@ These commands are for working on the package: they run the checkout in the proj
 
 ## Tests
 
-All tests in `tests/` are offline. `conftest.py` replaces the `ssh` client with `FakeHost`, which answers `ssh -G` and plays a small Linux host for the scripts.
+All tests in `tests/` are offline. In `conftest.py`, every test runs with an empty home directory (no `~/.ssh/config`) and fails if it starts a real `ssh`, `scp`, `sftp` or `rsync`. The `host` fixture adds test aliases to that home and answers every `ssh` with `FakeHost`, which answers `ssh -G` and plays a small Linux host for the scripts. The tools receive `FakeHost` as their runner; code that builds its own `Inventory`, such as the command line, reaches it through `subprocess.run`.
 
-| File                        | Covers                                                                                               |
-| --------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `test_hosts.py`             | Allowlist, root refusal, hostile host values, the `ssh` command line, audit, `~/.ssh/config` parsing |
-| `test_paths.py`             | Roots, traversal, symbolic links, secrets files, quoting, `grep`, line bounds                        |
-| `test_tools.py`             | Each tool's script and result, the write tripwire, scripts run under a real local `sh`               |
-| `test_redact_and_config.py` | Secret patterns, secret file names, environment parsing                                              |
-| `test_install.py`           | Merging, idempotence, invalid JSON, validation, the command line                                     |
-| `test_spec.py`              | The release spec, the `uvx` commands written and printed, the repository URL in the documentation    |
+| File                | Covers                                                                                                           |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `test_hosts.py`     | Allowlist, root refusal, hostile host values, the `ssh` command line, audit, `~/.ssh/config` parsing, `ssh -G`   |
+| `test_paths.py`     | Roots, traversal, symbolic links, secrets files, quoting, `grep`, line bounds                                    |
+| `test_tools.py`     | Each tool's script and result, the tool schemas, the write tripwire, scripts run under a real local `sh`         |
+| `test_script.py`    | `Script.render()`: quoting, accepted types, placeholders; `SSH` refusing a script that was not rendered          |
+| `test_policy.py`    | Host patterns, readable paths, secret file names, docroots                                                       |
+| `test_output.py`    | Secret patterns, clipping, the `grep` filter, the `REFUSED` / `NOT FOUND` / `exit N` replies, the tool registry  |
+| `test_config.py`    | Environment parsing                                                                                              |
+| `test_structure.py` | The layout rules behind the invariants of [security.md](security.md), and the offline guard                      |
+| `test_install.py`   | Merging, idempotence, invalid JSON, validation, the command line                                                 |
+| `test_cli.py`       | Command wiring, `serve` with an invalid configuration, `hosts`                                                   |
+| `test_spec.py`      | The release spec, the `uvx` commands written and printed, the repository URL in the documentation                |
 
 Three tests run the remote scripts under the local `sh`; they are skipped on Windows.
 
@@ -45,10 +50,18 @@ Use a host you are allowed to inspect, preferably a staging one. Record the outc
 
 ## Adding a tool
 
-1. Write the script as a constant in `tools.py`, then the method on `Tools`. Its docstring is what the agent reads: say what it answers and when to prefer another tool.
-2. Add the name to `TOOL_NAMES`.
-3. Go through the checklist in [security.md](security.md).
-4. Update the tool tables in `README.md` and `docs/architecture.md`.
+1. Pick the module of `src/servergate/tools/` for the family of the tool, or create one and import it in `tools/__init__.py`, where the import order is the order of the tool list.
+2. Declare the script as a module-level `Script` constant. A choice is a `Literal` type alias and a dict of `Script`s keyed by its values; a value from the agent is a `{placeholder}` filled by `render()`.
+3. Write the function: `@tool`, first parameter `ctx: Context`, then the parameters the agent sends. Its docstring is what the agent reads: say what it answers and when to prefer another tool. An opt-in tool is `@tool(enabled=...)`, a predicate on the `Config`.
+4. Call `ctx.ssh.text()` for output, `ctx.ssh.resolve()` then a `policy` check for a path. Raise `Refused` or `NotFound`; never return their text yourself.
+5. Go through the checklist in [security.md](security.md).
+6. Update the tool tables in `README.md` and `docs/architecture.md`.
+
+The server, `servergate doctor`, the write tripwire, the schema tests and the parameter check read the registry: there is no list of tools to update.
+
+## Adding a command
+
+Add a module to `src/servergate/commands/` with `register(subparsers)`, which adds its parser and sets `handler=main`, and `main(args)`, which returns the exit code. List it in `COMMANDS` in `cli.py`. Import a heavy dependency, such as the mcp SDK, inside `main` so the other commands do not pay for it.
 
 ## Conventions
 
