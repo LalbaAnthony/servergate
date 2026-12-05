@@ -2,6 +2,20 @@
 
 What was actually run, where, and what was not. Update this file with every release.
 
+## Unreleased, Windows developer machine, 5 December 2026
+
+Environment: Windows 11, uv 0.13.13, CPython 3.14.6. No host contacted, no `doctor` run, and the `git+https://github.com/...` spec now used throughout the documentation was not run.
+
+| Run                                                                                             | Result                                                                     |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `uv run pytest`                                                                                 | 119 passed, 3 skipped (the POSIX `sh` tests, skipped on Windows by design) |
+| `uvx --from <copy of the checkout> servergate --version`, before `cache-keys`                   | `0.1.0`                                                                    |
+| The same after editing `__version__` in the source                                              | Still `0.1.0`: the first build was reused                                  |
+| The same with `--reinstall`                                                                     | Ignored by `uvx`, with a warning; still `0.1.0`                            |
+| The same with `--refresh`, `--refresh-package servergate`, or after `uv cache clean servergate` | Still `0.1.0`                                                              |
+| The same with `--no-cache`                                                                      | The edited version                                                         |
+| With `cache-keys` on `pyproject.toml` and `src/**/*.py`, then a second edit                     | The edited version, without any flag                                       |
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.

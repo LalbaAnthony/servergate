@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Documentation: every use of `servergate` goes through `uvx --from <spec>`, with `install --source <spec>` so that `.mcp.json` pins the version. `uv tool install` is no longer documented.
+
+### Fixed
+
+- `uvx --from <checkout>` rebuilds the checkout when a source file changes (`cache-keys` in `pyproject.toml`). It used to run its first build, so a live check could test stale code.
+
 ## 0.1.0
 
 First packaged release. It replaces the single-file prototype, which was called `prod-ro`; the name changed because the tool is not limited to production hosts.

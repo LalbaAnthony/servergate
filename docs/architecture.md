@@ -13,7 +13,7 @@ Developer machine                                                 Server
   SERVERGATE_HOSTS=...         aliases, keys    one JSON line per command
 ```
 
-`servergate serve` is a local process that Claude Code starts for one repository, with that repository's environment. It keeps no connection open: each tool call runs one `ssh <alias> sh -c '<fixed script>'` and returns the output.
+`servergate serve` is a local process that Claude Code starts for one repository, with that repository's environment, through the `uvx --from <spec>` command its `.mcp.json` declares. It keeps no connection open: each tool call runs one `ssh <alias> sh -c '<fixed script>'` and returns the output.
 
 ## A call, step by step
 

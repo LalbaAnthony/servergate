@@ -10,6 +10,8 @@ uv run servergate --help
 
 Without `uv`: `python -m venv .venv`, `pip install -e . pytest`, then `pytest`.
 
+These commands are for working on the package: they run the checkout in the project's `.venv`, with pytest. Using `servergate`, including from a checkout, goes through `uvx` as described in [install.md](install.md).
+
 ## Tests
 
 All tests in `tests/` are offline. `conftest.py` replaces the `ssh` client with `FakeHost`, which answers `ssh -G` and plays a small Linux host for the scripts.
@@ -26,13 +28,15 @@ Three tests run the remote scripts under the local `sh`; they are skipped on Win
 
 ## Live check
 
-`servergate doctor` is the end-to-end test. It starts the server exactly as a repository's `.mcp.json` declares it and speaks MCP to it.
+`servergate doctor` is the end-to-end test. It starts the server exactly as a repository's `.mcp.json` declares it and speaks MCP to it. Run it through `uvx` from the checkout, the way a repository runs a release.
 
 ```bash
 mkdir /tmp/scratch && cd /tmp/scratch
-uv run --project /path/to/servergate servergate install --hosts <alias> --source /path/to/servergate
-uv run --project /path/to/servergate servergate doctor --host <alias>
+uvx --from /path/to/servergate servergate install --hosts <alias> --source /path/to/servergate
+uvx --from /path/to/servergate servergate doctor --host <alias>
 ```
+
+`uvx` reuses its build of a local checkout until one of the `cache-keys` of `pyproject.toml` changes. They list `pyproject.toml` and `src/**/*.py`, so an edited source is rebuilt. Keep that setting: without it, the live check runs the first build, and `--reinstall` or `--refresh` do not rebuild it.
 
 Use a host you are allowed to inspect, preferably a staging one. Record the outcome in `docs/verification.md` without identifying values.
 
@@ -55,4 +59,4 @@ Use a host you are allowed to inspect, preferably a staging one. Record the outc
 1. Update the version in `pyproject.toml` and `src/servergate/__init__.py`.
 2. Add the entry to `CHANGELOG.md`.
 3. `uv lock`, `uv run pytest`, then a live `doctor` run.
-4. Commit, tag `vX.Y.Z`, push the tag. Repositories pinned with `--source ...@vX.Y.Z` move when their `.mcp.json` is updated.
+4. Commit, tag `vX.Y.Z`, push the tag. A repository moves to the new version when its `.mcp.json` names the tag: see "Upgrading" in [install.md](install.md).

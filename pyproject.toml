@@ -16,6 +16,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/servergate"]
 
+[tool.uv]
+# `uvx --from <checkout>` reuses its first build until a cache key changes: list the sources so a live check
+# never runs stale code. `--reinstall` and `--refresh` do not rebuild it.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]
+
 [dependency-groups]
 dev = ["pytest>=8"]
 

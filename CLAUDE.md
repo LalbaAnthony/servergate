@@ -4,12 +4,12 @@ An MCP server that gives a coding agent typed, scoped access to PHP/WordPress se
 
 ## Commands
 
-| Goal                                  | Command                                                    |
-| ------------------------------------- | ---------------------------------------------------------- |
-| Install dependencies                  | `uv sync`                                                  |
-| Offline tests (no network, no SSH)    | `uv run pytest`                                            |
-| Run the CLI from the checkout         | `uv run servergate --help`                                 |
-| Live check of a configured repository | `servergate doctor --host <alias>`, run in that repository |
+| Goal                                  | Command                                                                      |
+| ------------------------------------- | ---------------------------------------------------------------------------- |
+| Install dependencies                  | `uv sync`                                                                    |
+| Offline tests (no network, no SSH)    | `uv run pytest`                                                              |
+| Run the CLI from the checkout         | `uv run servergate --help`                                                   |
+| Live check of a configured repository | `uvx --from <spec> servergate doctor --host <alias>`, run in that repository |
 
 ## Layout
 
@@ -37,7 +37,7 @@ The SSH account keeps all its rights on the server. The code in `ssh.py` and `to
 
 ## Do not
 
-- Do not run `ssh`, `scp`, `sftp` or `rsync` against a real host yourself. Use `servergate doctor` in a scratch repository.
+- Do not run `ssh`, `scp`, `sftp` or `rsync` against a real host yourself. Use `uvx --from <checkout> servergate doctor` in a scratch repository (`docs/development.md`).
 - Do not pick a real host on your own: the user names it.
 - Do not put a real alias, address, user name or server output in code, tests, docs or commit messages. Use `acme-prod` and `203.0.113.x`.
 - Do not add a tool, widen the readable roots or relax a refusal without the checklist in `docs/security.md`.
@@ -47,6 +47,8 @@ The SSH account keeps all its rights on the server. The code in `ssh.py` and `to
 ## Conventions
 
 - Code, comments and documentation in English.
+- User-facing documentation runs `servergate` through `uvx --from <spec>` only, with `install --source <spec>`. Never document `uv tool install` or a `servergate` found on `PATH`. `uv sync` and `uv run` are for working on the package.
+- Keep `src/**/*.py` in the `cache-keys` of `pyproject.toml`: without it, `uvx --from <checkout>` runs a stale build.
 - Python 3.10 or later. Remote scripts are POSIX `sh`.
 - Every change to `ssh.py` or `tools.py` comes with an offline test.
 - A reply that is not data starts with `REFUSED`, `NOT FOUND` or `exit N`.
