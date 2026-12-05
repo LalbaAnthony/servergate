@@ -1,0 +1,97 @@
+# Verification
+
+What was actually run, where, and what was not. Update this file with every release.
+
+## 0.1.0, sandbox, 5 December 2026
+
+Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.
+
+### Offline tests
+
+`uv run pytest`: 122 tests passed, with `mcp` 2.3.0 and again with `mcp` 1.30.0.
+
+### Install routes
+
+| Route                                                                                                         | Result                                  |
+| ------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `uv tool install <checkout>`, then `servergate install` and `servergate doctor --host` in an empty repository | All checks passed                       |
+| `install --source <checkout>`: server started by `uvx --from`                                                 | All checks passed                       |
+| No machine install: `uvx --from <checkout> servergate install` and `doctor`                                   | All checks passed                       |
+| `uvx --from git+file://...@v0.1.0`: install from a tagged Git URL (local throwaway repository)                | All checks passed                       |
+| `install` into a repository with existing `.mcp.json`, settings and `CLAUDE.md`                               | Merged, existing content kept           |
+| `claude mcp list` in a configured repository                                                                  | `servergate` detected, pending approval |
+
+### `servergate doctor --host`
+
+| Check                              | Result                                |
+| ---------------------------------- | ------------------------------------- |
+| MCP handshake                      | Passed, protocol 2025-06-18           |
+| Tools listed                       | The eight default tools               |
+| `host_overview` over SSH           | `os: Ubuntu 24.04.5 LTS`              |
+| `/etc/passwd`                      | `REFUSED`, outside the readable roots |
+| `/var/log/../../etc/shadow`        | `REFUSED` after resolution            |
+| `/var/log/id_rsa`                  | `REFUSED`, secrets file by name       |
+| `list_dir /root`                   | `REFUSED`                             |
+| Host `-oProxyCommand=id`           | `REFUSED`                             |
+| Host outside the repository's list | `REFUSED`                             |
+| `system` with `what="rm -rf /"`    | Rejected by the tool schema           |
+
+### Live tool calls
+
+| Call                                                                                | Result                                                            |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `php_cli info`, grep `memory_limit`                                                 | `memory_limit => -1 => -1`                                        |
+| `php_ini fpm`, grep `memory_limit`                                                  | `/etc/php/8.3/fpm/php.ini:445:memory_limit = 128M`                |
+| `php_ini apache`, grep `memory_limit`                                               | `/etc/php/8.3/apache2/php.ini:445:memory_limit = 128M`            |
+| `web_server_config apache`, grep `DocumentRoot`                                     | The vhost line, read from `sites-enabled` as an unprivileged user |
+| `web_server_config nginx`, grep `server_name`                                       | The line from `sites-enabled/default`                             |
+| `read_config_or_log` with `grep` on a log                                           | Matching lines with line numbers                                  |
+| File under an extra root                                                            | Returned, `db_password` value redacted                            |
+| `.env` under that extra root; `server.key` under `/etc/apache2`                     | `REFUSED`, secrets file by name                                   |
+| Symbolic link from `/var/log` to `wp-config.php`                                    | `REFUSED` after resolution                                        |
+| `grep` set to `a'; touch /tmp/pwn2; '`, to `$(touch ...)`, to `-e x -f /etc/passwd` | `no match`; no file created                                       |
+| `wordpress` on a docroot not configured, and with `; touch ...` in the docroot      | `REFUSED`; no file created                                        |
+| Alias logging in as root                                                            | `REFUSED`; `install` rejects it without `--allow-root`            |
+| `list_dir /var/log/apache2` as the unprivileged user                                | `exit 2`, permission denied, reported as such                     |
+
+### Observations
+
+- Debian's `apache2ctl` creates its run and lock directories before any sub-command (lines 150 to 152 of the Ubuntu 24.04 script). The tool reads the configuration files instead.
+- `nginx -T` run by an unprivileged user failed on `open() "/run/nginx.pid"`. Same decision.
+
+## Earlier single-file prototype, developer machine
+
+Reported by the developer's agent, before this release: the prototype ran on Windows against a Debian 13 development host. Offline tests passed, the end-to-end check passed 9 of 9, the tools were called from a Claude Code session, and the audit log was written on Windows.
+
+That run found four problems. All four are addressed in 0.1.0:
+
+| Problem found                                                              | Change in 0.1.0                                                                                   |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `apachectl` not on a non-root `PATH`: Apache configuration unreadable      | Configuration files are read directly; `/usr/sbin` is added to the remote `PATH` anyway           |
+| `memory_limit` answered from command-line PHP, not from what the site uses | New `php_ini` tool for FPM and Apache; `php_cli` says so in its description; `grep` on file reads |
+| A missing nginx returned an empty string                                   | `NOT FOUND: ...` reply                                                                            |
+| Every alias, production and root included, reachable from any repository   | `SERVERGATE_HOSTS` is required and set per repository; root logins refused by default             |
+
+## Not verified in 0.1.0
+
+- Windows: the packaged release has not been run there. Three script tests are skipped on Windows by design.
+- Any real server.
+- A tool call made by Claude from a session, and the absence of a confirmation prompt in default permission mode.
+- RHEL-family layouts (`/etc/httpd`, `/etc/php.ini`, `/etc/php-fpm.d`): the paths are in the scripts and were never executed on such a host.
+- `wordpress` against a real WP-CLI.
+- Installing from a remote Git server over SSH; only a local Git URL was tested.
+- `ProxyJump`, SFTP-only accounts, the `SSH_ASKPASS` route on Windows.
+
+## Template for a run on a real machine
+
+No real alias, address or output.
+
+| Field                                                   | Value |
+| ------------------------------------------------------- | ----- |
+| Date, servergate version                                |       |
+| Machine OS, Python, uv, ssh client                      |       |
+| Claude Code version and permission mode                 |       |
+| Host distribution, web server, PHP SAPI                 |       |
+| `servergate doctor --host` result                       |       |
+| Questions the agent could not answer for lack of a tool |       |
+| Reads refused for lack of rights on the host            |       |

@@ -1,0 +1,23 @@
+[project]
+name = "servergate"
+version = "0.1.0"
+description = "MCP server giving coding agents typed, scoped, read-only access to PHP/WordPress servers over SSH, with nothing to install on the server"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.30,<3"]
+
+[project.scripts]
+servergate = "servergate.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/servergate"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
