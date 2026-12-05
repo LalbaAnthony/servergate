@@ -20,6 +20,12 @@ from servergate.tools.registry import REGISTRY
     ('proxy_set_header Authorization "Bearer abc123";', "abc123"),
     ("0 3 * * * backup --token=abc123 --quiet", "abc123"),
     ("mysql://user:x@host?password=hunter2&ssl=1", "hunter2"),
+    ("proxy_pass http://admin:hunter2@127.0.0.1:8080;", "hunter2"),
+    ("ProxyPass /app http://admin:hunter2@backend/", "hunter2"),
+    ('session.save_path = "tcp://:hunter2@127.0.0.1:6379"', "hunter2"),
+    ("proxy_password = hunter2", "hunter2"),
+    ("fastcgi_param DB_PASS hunter2;", "hunter2"),
+    ("ProxyPassword hunter2", "hunter2"),
 ])
 def test_known_secret_shapes_are_masked(line, secret):
     out = redact(line)
@@ -27,9 +33,19 @@ def test_known_secret_shapes_are_masked(line, secret):
 
 
 @pytest.mark.parametrize("line", ["memory_limit => 256M => 256M", "session.save_path = /var/lib/php/sessions",
-                                  "listen 443 ssl;", "DocumentRoot /var/www/html", "user = www-data"])
+                                  "listen 443 ssl;", "DocumentRoot /var/www/html", "user = www-data",
+                                  "fastcgi_pass unix:/run/php/php8.3-fpm.sock;", "proxy_pass http://127.0.0.1:8080;",
+                                  "/etc/nginx/sites-enabled/acme:11:        fastcgi_pass 127.0.0.1:9000;",
+                                  "uwsgi_pass unix:///tmp/app.sock;", "grpc_pass grpc://127.0.0.1:50051;",
+                                  "ProxyPassMatch ^/(.*\\.php)$ fcgi://127.0.0.1:9000/var/www/html/$1",
+                                  "ProxyPassReverse / http://backend.internal:8080/",
+                                  "proxy_pass http://backend.internal:8080/path@v2;"])
 def test_ordinary_lines_are_untouched(line):
     assert redact(line) == line
+
+
+def test_a_url_keeps_its_host_when_its_credentials_are_masked():
+    assert redact("proxy_pass http://admin:hunter2@127.0.0.1:8080;") == "proxy_pass http://[REDACTED]@127.0.0.1:8080;"
 
 
 def test_clip_marks_truncation():

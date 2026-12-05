@@ -21,8 +21,9 @@ All tests in `tests/` are offline. In `conftest.py`, every test runs with an emp
 | `test_hosts.py`     | Allowlist, root refusal, hostile host values, the `ssh` command line, audit, `~/.ssh/config` parsing, `ssh -G`   |
 | `test_paths.py`     | Roots, traversal, symbolic links, secrets files, quoting, `grep`, line bounds                                    |
 | `test_tools.py`     | Each tool's script and result, the tool schemas, the write tripwire, scripts run under a real local `sh`         |
+| `test_webconfig.py` | Parsing of nginx, Apache, PHP ini and PHP-FPM lines, site-to-pool joins, the order of PHP settings              |
 | `test_script.py`    | `Script.render()`: quoting, accepted types, placeholders; `SSH` refusing a script that was not rendered          |
-| `test_policy.py`    | Host patterns, readable paths, secret file names, docroots                                                       |
+| `test_policy.py`    | Host patterns, readable paths, secret file names, docroots, per-directory PHP files                              |
 | `test_output.py`    | Secret patterns, clipping, the `grep` filter, the `REFUSED` / `NOT FOUND` / `exit N` replies, the tool registry  |
 | `test_config.py`    | Environment parsing                                                                                              |
 | `test_structure.py` | The layout rules behind the invariants of [security.md](security.md), and the offline guard                      |

@@ -22,6 +22,8 @@ PHP_INI_FILES = {
 }
 PHP_INI = {sapi: Script(active_lines(files, f"no readable PHP {sapi} ini file on this host"))
            for sapi, files in PHP_INI_FILES.items()}
+# The files of the SAPIs a website runs under, without repeats: what tools/sites.py reads.
+PHP_SITE_FILES = " ".join(dict.fromkeys(f"{PHP_INI_FILES['fpm']} {PHP_INI_FILES['apache']}".split()))
 
 
 @tool

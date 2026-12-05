@@ -14,17 +14,18 @@ from servergate.tools.registry import Context, tool
 
 WebServer = Literal["nginx", "apache"]
 
+# Shell fragments shared with tools/sites.py, which reads the same files in one call.
+NGINX_FILES = "/etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*"
+NO_NGINX = "no readable nginx configuration under /etc/nginx on this host"
+APACHE_FILES = ("/etc/apache2/apache2.conf /etc/apache2/ports.conf /etc/apache2/conf-enabled/*.conf "
+                "/etc/apache2/sites-enabled/*.conf /etc/httpd/conf/httpd.conf /etc/httpd/conf.d/*.conf")
+NO_APACHE = "no readable Apache configuration under /etc/apache2 or /etc/httpd on this host"
+APACHE_MODULES = ("for d in /etc/apache2/mods-enabled /etc/httpd/conf.modules.d; do "
+                  "[ -d \"$d\" ] && echo \"# modules in $d: $(ls \"$d\" | tr '\\n' ' ')\"; done; ")
+
 WEB_SERVER = {
-    "nginx": Script(active_lines(
-        "/etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*",
-        "no readable nginx configuration under /etc/nginx on this host")),
-    "apache": Script(
-        "for d in /etc/apache2/mods-enabled /etc/httpd/conf.modules.d; do "
-        "[ -d \"$d\" ] && echo \"# modules in $d: $(ls \"$d\" | tr '\\n' ' ')\"; done; "
-        + active_lines(
-            "/etc/apache2/apache2.conf /etc/apache2/ports.conf /etc/apache2/conf-enabled/*.conf "
-            "/etc/apache2/sites-enabled/*.conf /etc/httpd/conf/httpd.conf /etc/httpd/conf.d/*.conf",
-            "no readable Apache configuration under /etc/apache2 or /etc/httpd on this host")),
+    "nginx": Script(active_lines(NGINX_FILES, NO_NGINX)),
+    "apache": Script(APACHE_MODULES + active_lines(APACHE_FILES, NO_APACHE)),
 }
 
 

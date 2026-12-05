@@ -44,19 +44,32 @@ def failure(rc: int, output: str) -> str:
 STATUS_PREFIXES = (Refused.prefix, NotFound.prefix, "exit ")
 
 # A key name that suggests a secret, then a separator, then the value (quoted, or up to the next delimiter).
+# `routing` comes first and is kept as it is: the nginx and Apache directives that send a request to a backend
+# (fastcgi_pass, proxy_pass, ProxyPass...) contain `pass`, but their value is an address. Credentials written in
+# that address are masked by URL_CREDENTIALS, whatever the directive.
 SECRET = re.compile(
     r"""(?ix)
-    ( (?:pass(?:word|wd)?|secret|token|\w*_key|salt|authorization|credential) \w* ['"\]]* [\s,=:>]+ )
-    (?: '[^']*' | "[^"]*" | [^\s,;)]+ )
+    (?P<routing> \b (?: (?:fastcgi|proxy|uwsgi|scgi|grpc|memcached)_pass
+                      | proxypass (?:match|reverse|reversecookiedomain|reversecookiepath|inherit|interpolateenv)? ) \b )
+    | (?P<key> (?:pass(?:word|wd)?|secret|token|\w*_key|salt|authorization|credential) \w* ['"\]]* [\s,=:>]+ )
+      (?: '[^']*' | "[^"]*" | [^\s,;)]+ )
     """
 )
+# The user and password of a URL: scheme://user:password@host. The user part may be empty (redis://:pw@host).
+URL_CREDENTIALS = re.compile(r"""(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#@:'"]*:[^\s/?#'"]*@""")
 MAX_OUTPUT = 60_000
 TRUNCATED_PREFIX = "[truncated"
 TRUNCATED = "\n" + TRUNCATED_PREFIX + ": output exceeded {limit} characters; narrow it with `grep` or fewer lines]"
 
 
 def redact(text: str) -> str:
-    return SECRET.sub(r"\1[REDACTED]", text)
+    return SECRET.sub(_mask, URL_CREDENTIALS.sub(r"\1[REDACTED]@", text))
+
+
+def _mask(match: re.Match[str]) -> str:
+    if match.group("routing"):
+        return match.group(0)
+    return match.group("key") + "[REDACTED]"
 
 
 def clip(text: str, limit: int = MAX_OUTPUT) -> str:

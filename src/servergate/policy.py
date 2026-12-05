@@ -1,4 +1,5 @@
-"""What servergate refuses. Every rule that decides whether a host, a path or a docroot may be used lives here.
+"""What servergate refuses. Every rule that decides whether a host, a path or a docroot may be used lives here,
+and so does the rule for the per-directory PHP settings files that php_effective reads in a docroot.
 
 The facts come from elsewhere: the inventory (aliases, `ssh -G`) and paths already resolved on the host. A refusal
 is raised as `Refused` and reaches the agent as `REFUSED: ...`. docs/security.md lists the invariants.
@@ -6,7 +7,9 @@ is raised as `Refused` and reaches the agent as `REFUSED: ...`. docs/security.md
 from __future__ import annotations
 
 import fnmatch
+import posixpath
 import re
+from typing import Iterable
 
 from servergate import command
 from servergate.config import Config
@@ -96,3 +99,21 @@ def check_docroot(config: Config, asked: str, real: str | None) -> None:
     """Raise Refused unless the resolved path `real` is a configured WordPress docroot. None: it did not resolve."""
     if real is None or real + "/" not in config.wp_docroots:
         raise Refused(f"{asked!r} is not a WordPress docroot configured for this repository")
+
+
+# -- per-directory PHP settings ------------------------------------------------------------------------------
+
+# The files in which PHP takes settings from a website's directory: .user.ini (PHP-FPM, CGI) and .htaccess (the
+# Apache PHP module). Only these names, only directly inside a docroot that the web server configuration declares.
+PER_DIRECTORY_FILES = (".user.ini", ".htaccess")
+
+
+def check_per_directory_file(declared: Iterable[str], docroot: str, real_docroot: str, name: str, real: str) -> None:
+    """Raise Refused unless `real`, resolved on the host, is the file `name` of PER_DIRECTORY_FILES directly inside
+    `real_docroot`, the resolved form of `docroot`, and `docroot` is one of the docroots the web server
+    configuration declares (`declared`). The agent never names this path: it comes from the configuration."""
+    if docroot not in declared:
+        raise Refused(f"{docroot!r} is not a docroot declared by the web server configuration")
+    if name not in PER_DIRECTORY_FILES or real != posixpath.join(real_docroot, name) or is_secret_file(real):
+        raise Refused(f"{name!r} of {docroot!r} resolves to {real!r}: only {', '.join(PER_DIRECTORY_FILES)} "
+                      "directly inside the docroot are read")

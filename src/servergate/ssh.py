@@ -15,7 +15,7 @@ import time
 from servergate import policy
 from servergate.config import Config
 from servergate.inventory import Inventory, Runner
-from servergate.output import NotFound, Refused, clip, failure, redact
+from servergate.output import MAX_OUTPUT, NotFound, Refused, clip, failure, redact
 from servergate.script import Rendered, Script
 
 # Admin binaries live in /usr/sbin, which is not on a non-root PATH on Debian. C locale: stable messages.
@@ -32,10 +32,12 @@ class SSH:
         self.inventory = inventory or Inventory(run=run)
         self._runner = run
 
-    def text(self, host: str, script: Rendered) -> str:
-        """Run a script and return what a tool may hand to the model: redacted, clipped, `exit N` on failure."""
+    def text(self, host: str, script: Rendered, limit: int = MAX_OUTPUT) -> str:
+        """Run a script and return what a tool may hand to the model: redacted, clipped, `exit N` on failure.
+
+        A tool that parses the output and returns a summary passes a larger `limit`, then clips its own reply."""
         rc, out = self._run(host, script)
-        return clip(redact(out if rc == 0 else failure(rc, out)))
+        return clip(redact(out if rc == 0 else failure(rc, out)), limit)
 
     def resolve(self, host: str, path: str) -> str:
         """Where `path` leads on the target, '..' and symbolic links resolved. The output never reaches the agent."""

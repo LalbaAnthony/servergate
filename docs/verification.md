@@ -16,6 +16,18 @@ Environment: Windows 11, uv 0.13.13, CPython 3.14.6. No host contacted, no `doct
 | The same with `--no-cache`                                                                      | The edited version                                                         |
 | With `cache-keys` on `pyproject.toml` and `src/**/*.py`, then a second edit                     | The edited version, without any flag                                       |
 
+### `sites`, `php_effective`, `host_overview` fields, routing directives left unmasked, `install` section
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv run pytest`, `mcp` 2.3.0                                                                          | 252 passed, 3 skipped (the POSIX `sh` tests, skipped on Windows by design)                         |
+| `uv run --with "mcp>=1.30,<2" pytest`                                                                 | 252 passed, 3 skipped                                                                               |
+| `uvx ruff check --select F,E9 src tests`                                                              | No finding                                                                                          |
+| Templates of `WEB_SERVER['nginx']` and `WEB_SERVER['apache']` against the previous commit             | Identical after moving their file lists to constants                                                |
+| Rendered `OVERVIEW`, `CONFIGURATION` and both `PER_DIRECTORY` scripts under Git Bash `sh` on Windows  | Exit 0; `NOT FOUND` for the missing web server and PHP files; `@@ absent` for a missing file; the `.htaccess` script keeps only `php_value` and `php_flag` lines; a directory given as the file exits 1 |
+
+Not run: `servergate doctor` against any host; `sites` and `php_effective` against a real nginx, Apache or PHP-FPM configuration (only the samples in `tests/conftest.py`); the RHEL layout and hosting panels on a real host.
+
 ### Release spec and release pipeline
 
 | Run                                                                                   | Result                                                                               |

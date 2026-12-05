@@ -44,6 +44,22 @@ def test_check_readable_says_why():
         policy.check_readable(config, "/var/log/x", "/var/log/.env")
 
 
+def test_per_directory_file_only_directly_inside_a_declared_docroot():
+    declared = {"/var/www/acme/current/public", "/"}
+    policy.check_per_directory_file(declared, "/var/www/acme/current/public", "/var/www/acme/releases/42/public",
+                                    ".user.ini", "/var/www/acme/releases/42/public/.user.ini")
+    policy.check_per_directory_file(declared, "/", "/", ".htaccess", "/.htaccess")
+    with pytest.raises(Refused, match="not a docroot declared"):
+        policy.check_per_directory_file(declared, "/etc", "/etc", ".htaccess", "/etc/.htaccess")
+    for name, real in ((".user.ini", "/etc/shadow"), (".user.ini", "/var/www/acme/releases/42/public/sub/.user.ini"),
+                       (".user.ini", "/var/www/acme/releases/42/public/.htaccess"),
+                       (".env", "/var/www/acme/releases/42/public/.env"),
+                       ("wp-config.php", "/var/www/acme/releases/42/public/wp-config.php")):
+        with pytest.raises(Refused, match="directly inside the docroot"):
+            policy.check_per_directory_file(declared, "/var/www/acme/current/public",
+                                            "/var/www/acme/releases/42/public", name, real)
+
+
 def test_check_docroot_needs_a_resolved_configured_docroot():
     config = Config(wp_docroots=("/var/www/acme/",))
     policy.check_docroot(config, "/var/www/current", "/var/www/acme")

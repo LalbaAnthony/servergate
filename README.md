@@ -48,19 +48,23 @@ Restart Claude Code in that repository and approve the `servergate` server. Then
 
 ## Tools
 
-| Tool                 | Answers                                                                                         |
-| -------------------- | ----------------------------------------------------------------------------------------------- |
-| `list_hosts`         | Which hosts can this repository inspect?                                                        |
-| `host_overview`      | What runs there: OS, web servers, PHP versions, where the configuration lives                   |
-| `system`             | OS release, disk, memory, crontab, listening ports, top processes                               |
-| `php_cli`            | Command-line PHP: version, modules, ini files, `php -i`                                         |
-| `php_ini`            | The PHP directives the website runs with (FPM pools or Apache module), as `file:line:directive` |
-| `web_server_config`  | Active nginx or Apache configuration lines, and enabled Apache modules                          |
-| `list_dir`           | What is in a configuration or log directory                                                     |
-| `read_config_or_log` | The end of a file, or the lines containing a string                                             |
-| `wordpress`          | WP-CLI read queries. Off by default, experimental                                               |
+| Tool                 | Answers                                                                                                                                  |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `list_hosts`         | Which hosts can this repository inspect?                                                                                                 |
+| `host_overview`      | What runs there: OS, hostname, uptime and load, CPUs, memory, server time and timezone, hosting panel, web servers, PHP versions         |
+| `sites`              | Every website: names, docroot, the PHP-FPM pool or Apache module that runs it (PHP version, user, `pm`), logs, certificate, redirects    |
+| `php_effective`      | The value a PHP directive really has for one site, and every line that sets it, in the order PHP applies them                            |
+| `system`             | OS release, disk, memory, crontab, listening ports, top processes                                                                        |
+| `php_cli`            | Command-line PHP: version, modules, ini files, `php -i`                                                                                  |
+| `php_ini`            | Every active line of the PHP ini and pool files of a SAPI, all versions, as `file:line:directive`                                        |
+| `web_server_config`  | Active nginx or Apache configuration lines, and enabled Apache modules                                                                   |
+| `list_dir`           | What is in a configuration or log directory                                                                                              |
+| `read_config_or_log` | The end of a file, or the lines containing a string                                                                                      |
+| `wordpress`          | WP-CLI read queries. Off by default, experimental                                                                                        |
 
 `php_ini`, `php_cli` and `web_server_config` take a `grep` argument, so the agent pulls one directive instead of two thousand lines.
+
+`sites` and `php_effective` read the same configuration files in one call and join them on the developer machine: a site's FastCGI address leads to its PHP-FPM pool, the pool to its PHP version and ini files. `php_effective` follows php.ini, `conf.d`, the pool's `php_value` and `php_admin_value` (or the Apache virtual host), nginx `fastcgi_param PHP_VALUE`, then the `.user.ini` or `.htaccess` at the root of the docroot. Those two files are read only there, only in a docroot that the web server configuration declares; see [docs/security.md](docs/security.md).
 
 ## Configuration
 

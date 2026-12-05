@@ -1,11 +1,13 @@
 """`servergate install`: merges, never clobbers, and is idempotent."""
 import json
+import re
 
 import pytest
 
 from servergate import SPEC
 from servergate.cli import main
 from servergate.commands.install import InstallError, Options, install, validate
+from servergate.tools import registered
 
 
 def read(path):
@@ -19,6 +21,14 @@ def test_fresh_repository(tmp_path, host):
     assert read(tmp_path / ".claude" / "settings.json") == {"permissions": {"allow": ["mcp__servergate__*"]}}
     text = (tmp_path / "CLAUDE.md").read_text()
     assert text.startswith("<!-- servergate:start -->") and "`acme-prod`" in text and text.endswith("<!-- servergate:end -->\n")
+
+
+def test_the_claude_md_section_names_only_registered_tools(tmp_path, host):
+    install(tmp_path, Options(hosts=["acme-prod"], wp_docroots=["/var/www/acme/"]))
+    text = (tmp_path / "CLAUDE.md").read_text()
+    named = set(re.findall(r"`([a-z_]+)`", text)) - {"servergate", "ssh", "scp", "sftp", "rsync", "fpm", "apache"}
+    assert named <= {spec.name for spec in registered()}, named
+    assert {"host_overview", "sites", "php_effective"} <= named
 
 
 def test_existing_files_are_merged_not_replaced(tmp_path, host):
