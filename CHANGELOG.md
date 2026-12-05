@@ -2,6 +2,21 @@
 
 From 0.1.0 on, the release workflow writes each section from the Conventional Commits merged into `main`: do not edit it by hand. See "Releasing" in [docs/development.md](docs/development.md).
 
+## v0.2.0 (2026-12-05)
+
+### BREAKING CHANGE
+
+- install no longer writes a PATH-based server entry;
+repositories set up that way keep working until install is re-run.
+
+### Feat
+
+- **install**: pin the release tag in .mcp.json by default
+
+### Fix
+
+- rebuild uvx checkout on source change and document uvx usage
+
 ## v0.1.0 (2026-12-05)
 
 First packaged release. It replaces the single-file prototype, which was called `prod-ro`; the name changed because the tool is not limited to production hosts.

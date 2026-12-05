@@ -2,7 +2,7 @@
 
 import shlex
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 # The one place that names where servergate is published. Every spec this package writes or prints derives
 # from it, and tests/test_spec.py fails when the documentation names another repository.
