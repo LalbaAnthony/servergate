@@ -2,7 +2,7 @@
 
 An MCP server that gives a coding agent typed, scoped access to PHP/WordPress servers over SSH: production, staging or development. This release is read-only. Nothing is installed on the server: the agent gets typed tools ("which PHP settings does the site run with?"), never a shell.
 
-Status: 0.1.0, first packaged release. See [docs/verification.md](docs/verification.md) for what has and has not been tested.
+Status: early releases, from 0.1.0 on. Each push to `main` publishes a release whose version and [CHANGELOG.md](CHANGELOG.md) section come from the Conventional Commits. See [docs/verification.md](docs/verification.md) for what has and has not been tested.
 
 ## Why
 

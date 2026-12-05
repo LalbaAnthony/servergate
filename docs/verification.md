@@ -16,6 +16,18 @@ Environment: Windows 11, uv 0.13.13, CPython 3.14.6. No host contacted, no `doct
 | The same with `--no-cache`                                                                      | The edited version                                                         |
 | With `cache-keys` on `pyproject.toml` and `src/**/*.py`, then a second edit                     | The edited version, without any flag                                       |
 
+### Release spec and release pipeline
+
+| Run                                                                                   | Result                                                                               |
+| ------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `uv run pytest` after `REPOSITORY`, `SPEC` and the default `--source`                 | 127 passed, 3 skipped                                                                |
+| `uv lock --check` with `[tool.commitizen]` added                                      | Lock up to date                                                                      |
+| `cz bump --dry-run --changelog-to-stdout` (commitizen 4.20.1), history since `v0.1.0` | `0.1.0 → 0.1.1` from the one `fix:` commit; bump messages on stderr, notes on stdout |
+| The same with the hand-written `## 0.1.0` heading                                     | Regenerated `v0.1.0`; renaming the heading to `## v0.1.0 (2026-12-05)` fixed it      |
+| Tag `v0.1.0` on the 0.1.0 commit of `main`, pushed                                    | Present on `origin`                                                                  |
+
+Not run: the release workflow itself on GitHub, `actionlint` on the workflow files, and a bump that writes and commits (only dry runs).
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.

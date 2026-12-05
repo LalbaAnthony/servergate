@@ -21,6 +21,18 @@ packages = ["src/servergate"]
 # never runs stale code. `--reinstall` and `--refresh` do not rebuild it.
 cache-keys = [{ file = "pyproject.toml" }, { file = "src/**/*.py" }]
 
+[tool.commitizen]
+# `cz bump` runs in .github/workflows/release.flow.yml on every push to main: the Conventional Commits since
+# the last tag choose the version (pyproject.toml, uv.lock, __init__.py), the CHANGELOG.md section and the tag.
+name = "cz_conventional_commits"
+version_provider = "uv"
+version_files = ["src/servergate/__init__.py:^__version__"]
+tag_format = "v$version"
+annotated_tag = true
+update_changelog_on_bump = true
+# While the major version is 0, a breaking change bumps the minor version.
+major_version_zero = true
+
 [dependency-groups]
 dev = ["pytest>=8"]
 

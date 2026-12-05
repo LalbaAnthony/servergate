@@ -20,6 +20,7 @@ So every line that builds a remote command is security code. A defect there beco
 | A malicious user on the developer machine                    | No      | They already hold the SSH keys                                                     |
 | Someone edits `.mcp.json` to widen the hosts                 | No      | The file is the configuration; review it like code                                 |
 | The code `.mcp.json` starts changes without review           | Partly  | `install` pins a release tag; a branch given to `--source` runs whatever it holds  |
+| A push to `main` releases code nobody reviewed               | No      | Every push to `main` is released; protect `main` and review before merging         |
 
 ## Invariants
 

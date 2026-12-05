@@ -56,11 +56,32 @@ Use a host you are allowed to inspect, preferably a staging one. Record the outc
 - One runtime dependency (`mcp`). Ask before adding another.
 - Remote scripts are POSIX `sh`: no arrays, no `[[ ]]`, no process substitution.
 - A reply that is not data starts with `REFUSED`, `NOT FOUND` or `exit N`.
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/): they choose the next version and write the changelog.
 - `REPOSITORY` in `src/servergate/__init__.py` is the only place in the code that names where servergate is published. Moving the repository means changing it, then the documents `test_spec.py` lists.
 
 ## Releasing
 
-1. Update the version in `pyproject.toml` and `src/servergate/__init__.py`.
-2. Add the entry to `CHANGELOG.md`.
-3. `uv lock`, `uv run pytest`, then a live `doctor` run.
-4. Commit, tag `vX.Y.Z`, push the tag. A repository moves to the new version when its `.mcp.json` names the tag: see "Upgrading" in [install.md](install.md).
+Releases are automatic. Every push to `main` runs [`.github/workflows/release.flow.yml`](../.github/workflows/release.flow.yml): the offline tests, then [Commitizen](https://commitizen-tools.github.io/commitizen/) `cz bump`, configured under `[tool.commitizen]` in `pyproject.toml`. It reads the commits since the last `vX.Y.Z` tag:
+
+| Commits since the last tag                                    | Next version                                   |
+| ------------------------------------------------------------- | ---------------------------------------------- |
+| `fix:`, `perf:`, `refactor:`                                  | Patch                                          |
+| `feat:`                                                       | Minor                                          |
+| `feat!:` or any `type!:`, or a `BREAKING CHANGE:` footer      | Minor while the major version is 0, then major |
+| Only other types: `docs:`, `test:`, `ci:`, `build:`, `chore:` | No release                                     |
+
+A non-conventional message is ignored: its change ships with the next release, unlisted. With squash merges, only the squashed commit's message counts, usually the pull request title.
+
+On a release, the workflow:
+
+1. sets the version in `pyproject.toml`, `uv.lock` and `src/servergate/__init__.py`, and writes the new section of `CHANGELOG.md`;
+2. commits `bump: version A → B` on `main` and tags `vB`;
+3. pushes both, then publishes the GitHub release with that section as its notes.
+
+Never edit the version or `CHANGELOG.md` by hand. After a release, merge `main` back into `develop` so that it carries the bump commit, then run a live `doctor` against the new tag and record it in `docs/verification.md`.
+
+The workflow pushes to `main` with `GITHUB_TOKEN`: a branch protection rule or ruleset on `main` must let GitHub Actions push, or the release job fails after the tests.
+
+To preview the next release from a checkout: `uvx --from commitizen==4.20.1 cz bump --dry-run --yes --changelog-to-stdout`. The dry run prints the new section twice: once as release notes, once as the file preview.
+
+Leaving 0.x is a decision: remove `major_version_zero` from `pyproject.toml`, and the next breaking change releases 1.0.0.
