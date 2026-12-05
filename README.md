@@ -18,13 +18,27 @@ The SSH account itself keeps all its rights. The filter in this package is the o
 
 You need an `ssh` client, [`uv`](https://docs.astral.sh/uv/), and a `Host` alias in `~/.ssh/config` for the server. Nothing else is installed: every command runs through `uvx`, which fetches `servergate` from Git and keeps the build in uv's cache.
 
-```bash
+macOS, Linux, WSL or Git Bash:
+
+```sh
 # once per repository whose agent should see the servers
 cd /path/to/client-repo
 SPEC=git+https://github.com/LalbaAnthony/servergate.git@main   # the latest release
 
 uvx --from "$SPEC" servergate hosts                            # the aliases you have, and their login user
 uvx --from "$SPEC" servergate install --hosts acme-preprod,acme-prod
+uvx --from "$SPEC" servergate doctor --host acme-preprod       # live, read-only check
+```
+
+Windows PowerShell:
+
+```powershell
+# once per repository whose agent should see the servers
+cd C:\path\to\client-repo
+$SPEC = "git+https://github.com/LalbaAnthony/servergate.git@main"   # the latest release
+
+uvx --from "$SPEC" servergate hosts                            # the aliases you have, and their login user
+uvx --from "$SPEC" servergate install --hosts "acme-preprod,acme-prod"
 uvx --from "$SPEC" servergate doctor --host acme-preprod       # live, read-only check
 ```
 

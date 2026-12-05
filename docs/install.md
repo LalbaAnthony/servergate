@@ -10,12 +10,21 @@ On each machine: an OpenSSH client (`ssh -V`), [`uv`](https://docs.astral.sh/uv/
 
 The commands below run `servergate` from a package spec. Set it once per shell:
 
-```bash
+macOS, Linux, WSL or Git Bash:
+
+```sh
 SPEC=git+https://github.com/LalbaAnthony/servergate.git@main     # the latest release: each push to main publishes one
 SPEC=git+https://github.com/LalbaAnthony/servergate.git@vX.Y.Z   # a given release
 ```
 
-In PowerShell, assign it with `$SPEC = "git+https://..."`; the `uvx` commands below are unchanged. Releases and their changes: [CHANGELOG.md](../CHANGELOG.md).
+Windows PowerShell:
+
+```powershell
+$SPEC = "git+https://github.com/LalbaAnthony/servergate.git@main"     # the latest release: each push to main publishes one
+$SPEC = "git+https://github.com/LalbaAnthony/servergate.git@vX.Y.Z"   # a given release
+```
+
+Releases and their changes: [CHANGELOG.md](../CHANGELOG.md).
 
 Whatever spec runs it, `install` writes into `.mcp.json` the release tag of the code it runs: `uvx --from git+https://github.com/LalbaAnthony/servergate.git@vX.Y.Z servergate serve`. The code at that tag is the only barrier between the agent and the servers (see [security.md](security.md)), and a release tag does not move: the repository keeps running the release it was set up with until someone upgrades it.
 
@@ -27,9 +36,19 @@ The first run of a spec downloads and builds the package; later runs reuse uv's 
 
 Run this at the root of the repository whose agent should see the servers.
 
-```bash
+macOS, Linux, WSL or Git Bash:
+
+```sh
 uvx --from "$SPEC" servergate hosts                        # every alias of ~/.ssh/config, with its login user
 uvx --from "$SPEC" servergate install --hosts acme-preprod,acme-prod   # only these hosts become reachable from this repository
+uvx --from "$SPEC" servergate doctor --host acme-preprod   # starts the server as .mcp.json declares it, read-only checks
+```
+
+Windows PowerShell:
+
+```powershell
+uvx --from "$SPEC" servergate hosts                        # every alias of ~/.ssh/config, with its login user
+uvx --from "$SPEC" servergate install --hosts "acme-preprod,acme-prod"   # only these hosts become reachable from this repository
 uvx --from "$SPEC" servergate doctor --host acme-preprod   # starts the server as .mcp.json declares it, read-only checks
 ```
 
@@ -82,9 +101,19 @@ Running `install` again with the same options changes nothing. If `.mcp.json` or
 
 Re-run `install` from the new release, with the options of the first run: it pins the new tag. `install` replaces the whole `servergate` entry of `.mcp.json`: a `--read-root`, `--wp-docroot`, `--allow-root` or `--source` left out is dropped.
 
-```bash
+macOS, Linux, WSL or Git Bash:
+
+```sh
 SPEC=git+https://github.com/LalbaAnthony/servergate.git@main   # or @vX.Y.Z
 uvx --from "$SPEC" servergate install --hosts acme-preprod,acme-prod
+uvx --from "$SPEC" servergate doctor --host acme-preprod
+```
+
+Windows PowerShell:
+
+```powershell
+$SPEC = "git+https://github.com/LalbaAnthony/servergate.git@main"   # or @vX.Y.Z
+uvx --from "$SPEC" servergate install --hosts "acme-preprod,acme-prod"
 uvx --from "$SPEC" servergate doctor --host acme-preprod
 ```
 
