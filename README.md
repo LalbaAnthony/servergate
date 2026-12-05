@@ -27,6 +27,11 @@ cd /path/to/client-repo
 servergate hosts                               # the aliases you have, and their login user
 servergate install --hosts acme-preprod,acme-prod
 servergate doctor --host acme-preprod          # live, read-only check
+
+# or
+uvx --from git+https://github.com/LalbaAnthony/servergate.git@main \
+  servergate install --hosts acme-preprod \
+  --source git+https://github.com/LalbaAnthony/servergate.git@main
 ```
 
 Restart Claude Code in that repository and approve the `servergate` server. Then ask: "Which `memory_limit` does the site run with on acme-preprod?"

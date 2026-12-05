@@ -4,11 +4,11 @@ An MCP server that gives a coding agent typed, scoped access to PHP/WordPress se
 
 ## Commands
 
-| Goal | Command |
-| --- | --- |
-| Install dependencies | `uv sync` |
-| Offline tests (no network, no SSH) | `uv run pytest` |
-| Run the CLI from the checkout | `uv run servergate --help` |
+| Goal                                  | Command                                                    |
+| ------------------------------------- | ---------------------------------------------------------- |
+| Install dependencies                  | `uv sync`                                                  |
+| Offline tests (no network, no SSH)    | `uv run pytest`                                            |
+| Run the CLI from the checkout         | `uv run servergate --help`                                 |
 | Live check of a configured repository | `servergate doctor --host <alias>`, run in that repository |
 
 ## Layout
