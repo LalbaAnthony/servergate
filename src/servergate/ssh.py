@@ -14,6 +14,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from servergate import command
 from servergate.config import Config
 from servergate.redact import clip, redact
 
@@ -88,7 +89,7 @@ class SSH:
         """Why this host may not be reached, or None. Runs before any connection."""
         if not self.config.host_patterns:
             return ("REFUSED: no host is allowed. SERVERGATE_HOSTS is empty; "
-                    "run `servergate install --hosts <alias>` in the repository")
+                    f"run `{command('install --hosts <alias>')}` in the repository")
         if not ALIAS.match(host) or host not in self.hosts():
             return f"REFUSED: host {host!r} is not allowed here; call list_hosts"
         if not self.config.allow_root:
@@ -97,7 +98,7 @@ class SSH:
                 return f"REFUSED: cannot determine the login user of {host!r} (`ssh -G` failed)"
             if user == "root":
                 return (f"REFUSED: {host!r} logs in as root. Use a non-root alias, "
-                        "or set SERVERGATE_ALLOW_ROOT=1 (`servergate install --allow-root`)")
+                        f"or set SERVERGATE_ALLOW_ROOT=1 (`{command('install --hosts <alias> --allow-root')}`)")
         return None
 
     def run(self, host: str, script: str) -> tuple[int, str]:

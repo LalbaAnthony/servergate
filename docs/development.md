@@ -23,6 +23,7 @@ All tests in `tests/` are offline. `conftest.py` replaces the `ssh` client with 
 | `test_tools.py`             | Each tool's script and result, the write tripwire, scripts run under a real local `sh`               |
 | `test_redact_and_config.py` | Secret patterns, secret file names, environment parsing                                              |
 | `test_install.py`           | Merging, idempotence, invalid JSON, validation, the command line                                     |
+| `test_spec.py`              | The release spec, the `uvx` commands written and printed, the repository URL in the documentation    |
 
 Three tests run the remote scripts under the local `sh`; they are skipped on Windows.
 
@@ -35,6 +36,8 @@ mkdir /tmp/scratch && cd /tmp/scratch
 uvx --from /path/to/servergate servergate install --hosts <alias> --source /path/to/servergate
 uvx --from /path/to/servergate servergate doctor --host <alias>
 ```
+
+Keep `--source`: without it, `install` pins the release tag of the checkout's version, and the check runs that release instead of your code.
 
 `uvx` reuses its build of a local checkout until one of the `cache-keys` of `pyproject.toml` changes. They list `pyproject.toml` and `src/**/*.py`, so an edited source is rebuilt. Keep that setting: without it, the live check runs the first build, and `--reinstall` or `--refresh` do not rebuild it.
 
@@ -53,6 +56,7 @@ Use a host you are allowed to inspect, preferably a staging one. Record the outc
 - One runtime dependency (`mcp`). Ask before adding another.
 - Remote scripts are POSIX `sh`: no arrays, no `[[ ]]`, no process substitution.
 - A reply that is not data starts with `REFUSED`, `NOT FOUND` or `exit N`.
+- `REPOSITORY` in `src/servergate/__init__.py` is the only place in the code that names where servergate is published. Moving the repository means changing it, then the documents `test_spec.py` lists.
 
 ## Releasing
 

@@ -19,7 +19,7 @@ So every line that builds a remote command is security code. A defect there beco
 | The agent bypasses `servergate` and runs `ssh` in a terminal | No      | That is Claude Code's permission system; `install --deny-ssh` adds a tripwire only |
 | A malicious user on the developer machine                    | No      | They already hold the SSH keys                                                     |
 | Someone edits `.mcp.json` to widen the hosts                 | No      | The file is the configuration; review it like code                                 |
-| The code behind `--source` changes without review            | Partly  | A tag or a commit in `.mcp.json`; a branch such as `@main` runs whatever it holds  |
+| The code `.mcp.json` starts changes without review           | Partly  | `install` pins a release tag; a branch given to `--source` runs whatever it holds  |
 
 ## Invariants
 

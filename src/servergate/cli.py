@@ -5,7 +5,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from servergate import __version__
+from servergate import SPEC, __version__, command
 from servergate.config import Config, ConfigError, split_list
 
 
@@ -34,7 +34,9 @@ def cmd_install(args: argparse.Namespace) -> int:
         print(f"servergate install: {error}", file=sys.stderr)
         return 1
     print("\n".join(notes + written))
-    print("\nNext:\n  1. servergate doctor --host <alias>      live, read-only check of this setup"
+    print("\nNext:"
+          "\n  1. live, read-only check of this setup:"
+          "\n     " + command("doctor --host <alias>", opts.spec) +
           "\n  2. restart Claude Code in this folder and approve the 'servergate' server")
     return 0
 
@@ -81,7 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--deny-ssh", action="store_true",
                    help="also deny raw ssh, scp, sftp and rsync commands in this repository")
     p.add_argument("--source", metavar="SPEC",
-                   help="start the server with `uvx --from SPEC` (a git URL or a path) instead of `servergate` on PATH")
+                   help=f"package spec the server starts from with `uvx --from` (a git URL or a path); "
+                        f"default: the release tag of this version, {SPEC}")
     p.add_argument("--dir", default=".", help="repository to configure (default: current directory)")
     p.set_defaults(run=cmd_install)
 

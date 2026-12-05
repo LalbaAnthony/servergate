@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from servergate import SPEC
 from servergate.cli import main
 from servergate.install import InstallError, Options, install, validate
 
@@ -14,7 +15,7 @@ def read(path):
 def test_fresh_repository(tmp_path, host):
     install(tmp_path, Options(hosts=["acme-prod"]))
     assert read(tmp_path / ".mcp.json") == {"mcpServers": {"servergate": {
-        "command": "servergate", "args": ["serve"], "env": {"SERVERGATE_HOSTS": "acme-prod"}}}}
+        "command": "uvx", "args": ["--from", SPEC, "servergate", "serve"], "env": {"SERVERGATE_HOSTS": "acme-prod"}}}}
     assert read(tmp_path / ".claude" / "settings.json") == {"permissions": {"allow": ["mcp__servergate__*"]}}
     text = (tmp_path / "CLAUDE.md").read_text()
     assert text.startswith("<!-- servergate:start -->") and "`acme-prod`" in text and text.endswith("<!-- servergate:end -->\n")

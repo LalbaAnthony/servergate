@@ -21,18 +21,16 @@ You need an `ssh` client, [`uv`](https://docs.astral.sh/uv/), and a `Host` alias
 ```bash
 # once per repository whose agent should see the servers
 cd /path/to/client-repo
-SPEC=git+https://github.com/LalbaAnthony/servergate.git@main   # pin a tag or a commit, see docs/install.md
+SPEC=git+https://github.com/LalbaAnthony/servergate.git@main   # the latest release
 
 uvx --from "$SPEC" servergate hosts                            # the aliases you have, and their login user
-uvx --from "$SPEC" servergate install --hosts acme-preprod,acme-prod --source "$SPEC"
+uvx --from "$SPEC" servergate install --hosts acme-preprod,acme-prod
 uvx --from "$SPEC" servergate doctor --host acme-preprod       # live, read-only check
 ```
 
-Always pass `--source` with the same spec as `--from`. Without it, `.mcp.json` starts a `servergate` command from `PATH`, which this setup never installs, and the server does not start.
-
 Restart Claude Code in that repository and approve the `servergate` server. Then ask: "Which `memory_limit` does the site run with on acme-preprod?"
 
-`servergate install` writes three things into the repository: the server declaration in `.mcp.json`, which starts the server with `uvx --from <spec> servergate serve`, a permission rule in `.claude/settings.json`, and a short section in `CLAUDE.md` telling the agent which hosts it has. Details, options, version pinning and upgrades: [docs/install.md](docs/install.md).
+`servergate install` writes three things into the repository: the server declaration in `.mcp.json`, a permission rule in `.claude/settings.json`, and a short section in `CLAUDE.md` telling the agent which hosts it has. `.mcp.json` pins the release tag of the code that ran `install`, `uvx --from git+https://github.com/LalbaAnthony/servergate.git@vX.Y.Z servergate serve`, so the repository keeps that release until someone upgrades it. Details, options, version pinning and upgrades: [docs/install.md](docs/install.md).
 
 ## Tools
 

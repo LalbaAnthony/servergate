@@ -13,6 +13,7 @@ An MCP server that gives a coding agent typed, scoped access to PHP/WordPress se
 
 ## Layout
 
+- `src/servergate/__init__.py`: version, `REPOSITORY` (the only place that names where servergate is published), `SPEC` (its release tag) and `command()` for printed `uvx` lines.
 - `src/servergate/config.py`: `SERVERGATE_*` environment, host and path policy.
 - `src/servergate/ssh.py`: aliases from `~/.ssh/config`, host checks, the single place a remote command runs, audit log.
 - `src/servergate/redact.py`: secret patterns, secret file names, clipping.
@@ -43,11 +44,13 @@ The SSH account keeps all its rights on the server. The code in `ssh.py` and `to
 - Do not add a tool, widen the readable roots or relax a refusal without the checklist in `docs/security.md`.
 - Do not edit the forbidden list of `test_no_script_writes_or_calls_an_impure_command` to make a test pass.
 - Do not add a runtime dependency without asking.
+- Do not write the repository URL anywhere in the code but `REPOSITORY`; print commands through `command()`.
 
 ## Conventions
 
 - Code, comments and documentation in English.
-- User-facing documentation runs `servergate` through `uvx --from <spec>` only, with `install --source <spec>`. Never document `uv tool install` or a `servergate` found on `PATH`. `uv sync` and `uv run` are for working on the package.
+- User-facing documentation runs `servergate` through `uvx --from <spec>` only; `install` pins the release tag by default. Never document `uv tool install` or a `servergate` found on `PATH`. `uv sync` and `uv run` are for working on the package.
+- A live check from a checkout passes `--source <checkout>`; without it, `install` pins the last release and the check tests that instead.
 - Keep `src/**/*.py` in the `cache-keys` of `pyproject.toml`: without it, `uvx --from <checkout>` runs a stale build.
 - Python 3.10 or later. Remote scripts are POSIX `sh`.
 - Every change to `ssh.py` or `tools.py` comes with an offline test.

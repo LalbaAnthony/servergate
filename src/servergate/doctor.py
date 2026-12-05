@@ -14,7 +14,7 @@ import sys
 import threading
 from pathlib import Path
 
-from servergate import __version__
+from servergate import __version__, command
 from servergate.config import Config, ConfigError
 from servergate.install import SERVER
 from servergate.ssh import SSH
@@ -84,7 +84,8 @@ def run(directory: Path, host: str | None) -> int:
     try:
         entry = json.loads(mcp_path.read_text(encoding="utf-8"))["mcpServers"][SERVER]
     except (OSError, ValueError, KeyError, TypeError):
-        check(f"{mcp_path} declares the {SERVER!r} server", False, "run `servergate install --hosts <alias>` here")
+        check(f"{mcp_path} declares the {SERVER!r} server", False)
+        print(f"      run here: {command('install --hosts <alias>')}")
         return 1
     argv = [entry["command"], *entry.get("args", [])]
     env_declared = {str(k): str(v) for k, v in entry.get("env", {}).items()}
@@ -140,7 +141,11 @@ def run(directory: Path, host: str | None) -> int:
             _, is_error = client.call("system", host=host, what="rm -rf /")
             check("refused: value outside the enum", is_error, "rejected by the tool schema")
     except FileNotFoundError:
-        check("server starts", False, f"{argv[0]!r} not found in PATH; see docs/install.md")
+        check("server starts", False, f"{argv[0]!r} not found in PATH")
+        if argv[0] == "uvx":
+            print("      install uv: https://docs.astral.sh/uv/")
+        else:
+            print(f"      start it through uvx, run here: {command('install --hosts <alias>')}")
     except Exception as error:  # noqa: BLE001 - anything unexpected is a failed check
         check("run completed", False, str(error))
     finally:

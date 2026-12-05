@@ -1,7 +1,7 @@
 """`servergate install`: wire the server into one repository, scoped to that repository's hosts.
 
 Three files are created or merged, never overwritten wholesale:
-- .mcp.json                 declares the server and its SERVERGATE_* environment;
+- .mcp.json                 declares the server, started with `uvx --from <spec>`, and its SERVERGATE_* environment;
 - .claude/settings.json     lets Claude Code call the tools without a prompt;
 - CLAUDE.md                 a marked block telling the agent which hosts it has and how to use the tools.
 """
@@ -13,6 +13,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from servergate import SPEC
 from servergate.config import Config, normalize_dir
 from servergate.ssh import ALIAS, SSH, ssh_config_aliases
 
@@ -35,7 +36,11 @@ class Options:
     allow_root: bool = False
     permissions: bool = True     # add the allow rule for the servergate tools
     deny_ssh: bool = False       # add deny rules for raw ssh/scp/sftp/rsync in Bash
-    source: str | None = None    # run through `uvx --from <source>` instead of a servergate found on PATH
+    source: str | None = None    # package spec for `uvx --from`; None pins the release tag of this code
+
+    @property
+    def spec(self) -> str:
+        return self.source or SPEC
 
 
 def server_entry(opts: Options) -> dict:
@@ -46,9 +51,7 @@ def server_entry(opts: Options) -> dict:
         env["SERVERGATE_WP_DOCROOTS"] = ",".join(normalize_dir(p, "--wp-docroot") for p in opts.wp_docroots)
     if opts.allow_root:
         env["SERVERGATE_ALLOW_ROOT"] = "1"
-    if opts.source:
-        return {"command": "uvx", "args": ["--from", opts.source, "servergate", "serve"], "env": env}
-    return {"command": "servergate", "args": ["serve"], "env": env}
+    return {"command": "uvx", "args": ["--from", opts.spec, "servergate", "serve"], "env": env}
 
 
 def claude_md_block(opts: Options) -> str:

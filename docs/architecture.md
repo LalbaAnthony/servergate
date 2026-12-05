@@ -27,15 +27,16 @@ Developer machine                                                 Server
 
 ## Modules
 
-| Module       | Role                                                                                                 |
-| ------------ | ---------------------------------------------------------------------------------------------------- |
-| `config.py`  | Reads `SERVERGATE_*`, validates directories, answers "is this host allowed", "is this path readable" |
-| `ssh.py`     | Aliases from `~/.ssh/config` (with `Include`), host checks, the single `subprocess` call, audit log  |
-| `redact.py`  | Secret patterns for output, secret file names, clipping                                              |
-| `tools.py`   | The remote scripts (constants) and the tools; `create_server()` registers them                       |
-| `install.py` | Merges `.mcp.json`, `.claude/settings.json` and the `CLAUDE.md` section                              |
-| `doctor.py`  | Minimal MCP client over stdio; starts the server as `.mcp.json` declares it and checks it            |
-| `cli.py`     | `servergate serve`, `install`, `doctor`, `hosts`                                                     |
+| Module        | Role                                                                                                 |
+| ------------- | ---------------------------------------------------------------------------------------------------- |
+| `__init__.py` | Version; `REPOSITORY`, where servergate is published; `SPEC`, its release tag, pinned by `install`   |
+| `config.py`   | Reads `SERVERGATE_*`, validates directories, answers "is this host allowed", "is this path readable" |
+| `ssh.py`      | Aliases from `~/.ssh/config` (with `Include`), host checks, the single `subprocess` call, audit log  |
+| `redact.py`   | Secret patterns for output, secret file names, clipping                                              |
+| `tools.py`    | The remote scripts (constants) and the tools; `create_server()` registers them                       |
+| `install.py`  | Merges `.mcp.json`, `.claude/settings.json` and the `CLAUDE.md` section                              |
+| `doctor.py`   | Minimal MCP client over stdio; starts the server as `.mcp.json` declares it and checks it            |
+| `cli.py`      | `servergate serve`, `install`, `doctor`, `hosts`                                                     |
 
 ## Tools
 
