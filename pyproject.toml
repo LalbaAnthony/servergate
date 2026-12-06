@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "MCP server giving coding agents typed, scoped, read-only access to PHP/WordPress servers over SSH, with nothing to install on the server"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["mcp>=1.30,<3"]
+dependencies = ["mcp>=1.30,<3", "tzdata"]
 
 [project.scripts]
 servergate = "servergate.cli:main"

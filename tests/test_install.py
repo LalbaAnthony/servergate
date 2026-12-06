@@ -28,7 +28,7 @@ def test_the_claude_md_section_names_only_registered_tools(tmp_path, host):
     text = (tmp_path / "CLAUDE.md").read_text()
     named = set(re.findall(r"`([a-z_]+)`", text)) - {"servergate", "ssh", "scp", "sftp", "rsync", "fpm", "apache"}
     assert named <= {spec.name for spec in registered()}, named
-    assert {"host_overview", "sites", "php_effective"} <= named
+    assert {"host_overview", "sites", "php_effective", "logs", "log_summary", "read_config_or_log"} <= named
 
 
 def test_existing_files_are_merged_not_replaced(tmp_path, host):

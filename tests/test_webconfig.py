@@ -213,3 +213,68 @@ def test_a_clipped_output_is_said_incomplete(site_configuration):
     configuration = webconfig.parse(site_configuration + "\n[truncated: output exceeded 10 characters]")
     assert not configuration.complete
     assert webconfig.describe_sites(configuration).startswith("[the configuration was longer than the read limit")
+
+
+def test_declared_logs_name_what_writes_each_one(site_configuration):
+    logs = webconfig.declared_logs(webconfig.parse(site_configuration))
+    assert [(log.path, log.kind, log.owner, log.source) for log in logs] == [
+        ("/var/log/nginx/acme.access.log", "access", "access log of nginx site acme.example www.acme.example",
+         "/etc/nginx/sites-enabled/acme:7"),
+        ("/var/log/nginx/acme.error.log", "errors", "error log of nginx site acme.example www.acme.example",
+         "/etc/nginx/sites-enabled/acme:8"),
+        ("/var/log/php/acme.error.log", "errors", "PHP error_log of pool acme (PHP 8.3)",
+         "/etc/php/8.3/fpm/pool.d/acme.conf:8"),
+        ("/var/log/php8.3-fpm.log", "errors", "error_log of PHP-FPM", "/etc/php/8.3/fpm/php-fpm.conf:2"),
+    ]
+
+
+def test_declared_logs_of_apache_read_its_log_dir_and_server_root(apache_configuration):
+    text = apache_configuration.replace(
+        "@@ php\n", "/etc/apache2/apache2.conf:5:ErrorLog ${APACHE_LOG_DIR}/error.log\n@@ php\n")
+    logs = webconfig.declared_logs(webconfig.parse(text))
+    assert [(log.path, log.kind, log.owner) for log in logs] == [
+        ("/var/log/apache2/shop-access.log", "access", "access log of apache site shop.acme.example www.shop.acme.example"),
+        ("/var/log/apache2/shop-error.log", "errors", "error log of apache site shop.acme.example www.shop.acme.example"),
+        ("/var/log/apache2/error.log", "errors", "ErrorLog of Apache, outside virtual hosts"),
+    ]
+    assert all("${APACHE_LOG_DIR} read as /var/log/apache2" in log.note for log in logs)
+    rhel = webconfig.parse("@@ apache\n/etc/httpd/conf/httpd.conf:182:ErrorLog \"logs/error_log\"\n"
+                           "/etc/httpd/conf/httpd.conf:217:CustomLog \"logs/access_log\" combined\n")
+    assert [(log.path, log.kind, log.note) for log in webconfig.declared_logs(rhel)] == [
+        ("/etc/httpd/logs/error_log", "errors", "relative to the Apache ServerRoot, read as /etc/httpd"),
+        ("/etc/httpd/logs/access_log", "access", "relative to the Apache ServerRoot, read as /etc/httpd")]
+
+
+def test_nginx_logs_outside_server_blocks_and_pool_logs():
+    text = ("@@ nginx\n/etc/nginx/nginx.conf:2:error_log /var/log/nginx/error.log warn;\n"
+            "/etc/nginx/nginx.conf:3:http {\n/etc/nginx/nginx.conf:4:access_log /var/log/nginx/access.log;\n"
+            "/etc/nginx/nginx.conf:5:server { access_log off; error_log /var/log/nginx/default.error.log; }\n"
+            "/etc/nginx/nginx.conf:6:}\n@@ php\n/etc/php/8.3/fpm/pool.d/www.conf:1:[www]\n"
+            "/etc/php/8.3/fpm/pool.d/www.conf:9:slowlog = /var/log/php-fpm/$pool.slow.log\n"
+            "/etc/php/8.3/fpm/pool.d/www.conf:10:access.log = /var/log/php-fpm/$pool.access.log\n"
+            "/etc/php/8.3/cli/php.ini:12:error_log = /var/log/php_cli_errors.log\n")
+    logs = webconfig.declared_logs(webconfig.parse(text))
+    assert [(log.path, log.owner, log.source) for log in logs] == [
+        ("/var/log/nginx/default.error.log", "error log of nginx site (no name)", "/etc/nginx/nginx.conf:5"),
+        ("/var/log/nginx/error.log", "error_log of nginx, outside server blocks", "/etc/nginx/nginx.conf:2"),
+        ("/var/log/nginx/access.log", "access_log of nginx, outside server blocks", "/etc/nginx/nginx.conf:4"),
+        ("/var/log/php-fpm/www.slow.log", "PHP-FPM slow log of pool www (PHP 8.3)", "/etc/php/8.3/fpm/pool.d/www.conf:9"),
+        ("/var/log/php-fpm/www.access.log", "PHP-FPM access log of pool www (PHP 8.3)",
+         "/etc/php/8.3/fpm/pool.d/www.conf:10"),
+        ("/var/log/php_cli_errors.log", "PHP error_log of /etc/php/8.3/cli/php.ini", "/etc/php/8.3/cli/php.ini:12"),
+    ]
+
+
+@pytest.mark.parametrize("written, file, path, note", [
+    ("/var/log/nginx/acme.log", "/etc/nginx/nginx.conf", "/var/log/nginx/acme.log", ""),
+    ('"/var/log/x/../nginx/a.log"', "/etc/nginx/nginx.conf", "/var/log/nginx/a.log", ""),
+    ("syslog:server=unix:/dev/log", "/etc/nginx/nginx.conf", None, "not written to a file"),
+    ("stderr", "/etc/nginx/nginx.conf", None, "not written to a file"),
+    ("|/usr/bin/rotatelogs /var/log/apache2/x 86400", "/etc/apache2/apache2.conf", None, "piped to a program"),
+    ("/var/log/nginx/$host.access.log", "/etc/nginx/nginx.conf", None, "written with a variable"),
+    ("${OTHER_DIR}/x.log", "/etc/apache2/apache2.conf", None, "written with a variable"),
+    ("logs/error.log", "/etc/nginx/nginx.conf", None, "a relative path, not resolved"),
+    ("/dev/stdout", "/etc/nginx/nginx.conf", None, "not a regular file"),
+])
+def test_log_path(written, file, path, note):
+    assert webconfig.log_path(written, file) == (path, note)

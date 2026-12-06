@@ -1,5 +1,6 @@
-"""What servergate refuses. Every rule that decides whether a host, a path or a docroot may be used lives here,
-and so does the rule for the per-directory PHP settings files that php_effective reads in a docroot.
+"""What servergate refuses. Every rule that decides whether a host, a path or a docroot may be used lives here:
+the readable roots, the log files the configuration declares outside them, and the per-directory PHP settings files
+that php_effective reads in a docroot.
 
 The facts come from elsewhere: the inventory (aliases, `ssh -G`) and paths already resolved on the host. A refusal
 is raised as `Refused` and reaches the agent as `REFUSED: ...`. docs/security.md lists the invariants.
@@ -86,13 +87,36 @@ def path_readable(config: Config, real: str) -> bool:
                                         for root in readable_roots(config))
 
 
-def check_readable(config: Config, asked: str, real: str) -> None:
-    """Raise Refused unless the resolved path `real` (asked as `asked`) may be read."""
-    if not path_readable(config, real):
-        allowed = ", ".join(readable_roots(config) + DEFAULT_FILES)
-        raise Refused(f"{asked!r} is outside the readable roots: {allowed}")
+def check_readable(config: Config, asked: str, real: str, declared: Iterable[tuple[str, str]] = ()) -> None:
+    """Raise Refused unless the resolved path `real` (asked as `asked`) may be read: it sits under a readable root,
+    or it is a log file that the web server or PHP configuration declares. `declared` holds (log path as the
+    configuration writes it, its directory resolved on the host)."""
     if is_secret_file(real):
         raise Refused(f"{asked!r} is a secrets file by name; it is never read")
+    if not path_readable(config, real) and not any(is_declared_log(log, directory, real) for log, directory in declared):
+        allowed = ", ".join(readable_roots(config) + DEFAULT_FILES)
+        raise Refused(f"{asked!r} is outside the readable roots ({allowed}) and is not a log file that the web "
+                      "server or PHP configuration declares")
+
+
+# -- declared log files --------------------------------------------------------------------------------------
+
+# What logrotate appends to a log file name: name.1, name.2.gz, name.gz, name-20261205, name-2026120512.gz.
+LOG_ROTATION = r"(?:\.\d+|-\d{8}(?:\d{2})?)?(?:\.gz)?"
+
+
+def is_rotation(declared_name: str, name: str) -> bool:
+    """`name` is the file name `declared_name` or the name of one of its rotations."""
+    return re.fullmatch(re.escape(declared_name) + LOG_ROTATION, name) is not None
+
+
+def is_declared_log(declared: str, real_directory: str, real: str) -> bool:
+    """`real`, resolved on the host, is the log file `declared` by the nginx, Apache or PHP configuration, or one of
+    its rotations, directly inside `real_directory`, where the declared directory resolves to. A declared file name
+    without `log` in it does not count: a configuration such as `error_log = /etc/passwd` opens nothing."""
+    name = posixpath.basename(declared)
+    return (declared.startswith("/") and "log" in name.lower() and posixpath.dirname(real) == real_directory
+            and is_rotation(name, posixpath.basename(real)))
 
 
 def check_docroot(config: Config, asked: str, real: str | None) -> None:

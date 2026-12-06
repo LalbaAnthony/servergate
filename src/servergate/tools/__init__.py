@@ -11,6 +11,6 @@ Importing this package registers every tool, in the order of the imports below.
 """
 from servergate.tools.registry import Context, ToolSpec, enabled_tools, registered, tool
 
-from servergate.tools import hosts, system, php, web_server, sites, files, wordpress  # noqa: E402,F401  isort: skip
+from servergate.tools import hosts, system, php, web_server, sites, files, logs, wordpress  # noqa: E402,F401  isort: skip
 
 __all__ = ["Context", "ToolSpec", "enabled_tools", "registered", "tool"]

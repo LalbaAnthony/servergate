@@ -2,7 +2,8 @@
 
 Every test runs with an empty home directory (no ~/.ssh/config) and fails if it starts a real ssh, scp, sftp or
 rsync. The `host` fixture adds the aliases of ALIASES to that home and answers every `ssh` with FakeHost; the tools
-receive it as their runner, and the command line reaches it through `subprocess.run`. `site_configuration` and
+receive it as their runner, and the command line reaches it through `subprocess.run`. Its clock reads
+2026-12-05 10:00:00 +0100 (SERVER_CLOCK). `site_configuration` and
 `apache_configuration` are what tools.sites.CONFIGURATION prints on a small nginx and PHP-FPM host, and on an Apache
 host with the PHP module.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 import posixpath
 import shlex
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import PurePath
 
 import pytest
@@ -22,6 +24,9 @@ from servergate.tools import Context, registered
 
 ALIASES = ["acme-preprod", "acme-prod", "acme-root", "other-prod"]
 NETWORK_CLIENTS = {"ssh", "scp", "sftp", "rsync"}
+# What `date '+%s %z'` prints on the fake host: 2026-12-05 10:00:00, UTC+01:00.
+CLOCK_SCRIPT = "date '+%s %z'; "
+SERVER_CLOCK = f"{int(datetime(2026, 12, 5, 10, tzinfo=timezone(timedelta(hours=1))).timestamp())} +0100"
 
 
 class Toolbox:
@@ -65,6 +70,13 @@ class FakeHost:
     def answer(self, script: str) -> tuple[int, str]:
         if script in self.scripts:
             return self.scripts[script]
+        if script.startswith(CLOCK_SCRIPT):
+            rc, out = self.answer(script[len(CLOCK_SCRIPT):])
+            return rc, f"{SERVER_CLOCK}\n{out}"
+        if script.startswith("gzip -t -- "):
+            check, _, rest = script.partition(" || exit 1; ")
+            path = shlex.split(check)[-1]
+            return self.answer(rest) if path in self.files else (1, f"gzip: {path}: not in gzip format")
         try:
             words = shlex.split(script)
         except ValueError:   # multi-line scripts such as OVERVIEW: only answered through `scripts`
@@ -74,17 +86,40 @@ class FakeHost:
             if path in self.missing:
                 return 1, ""
             return 0, self.links.get(path, posixpath.normpath(path)) + "\n"
-        if words[0] == "tail":
-            content = self.files.get(words[-1])
-            return (1, "No such file") if content is None else (0, content)
-        if words[0] == "grep":
-            needle, path = words[words.index("-e") + 1], words[words.index("--") + 1]
-            hits = [f"{n}:{line}" for n, line in enumerate(self.files.get(path, "").splitlines(), 1)
-                    if needle.lower() in line.lower()]
-            return 0, "\n".join(hits) or "no match"
+        if words[0] in ("tail", "grep", "gzip"):
+            return self.pipeline(words)
         if words[0] == "ls":
             return 0, "total 0\n-rw-r--r-- 1 root root 0 error.log\n"
         return 127, "command not found"
+
+    def pipeline(self, words: list[str]) -> tuple[int, str]:
+        """tail, head, grep -e and gzip -dc, piped, over `files`; `|| echo 'no match'` after a grep."""
+        words = words[:words.index("||")] if "||" in words else words
+        stages: list[list[str]] = [[]]
+        for word in words:
+            if word == "|":
+                stages.append([])
+            else:
+                stages[-1].append(word)
+        lines: list[str] | None = None
+        for stage in stages:
+            if "--" in stage:
+                content = self.files.get(stage[stage.index("--") + 1])
+                if content is None:
+                    return 1, "No such file"
+                lines = content.splitlines()
+            if stage[0] == "tail" and stage[2].startswith("+"):
+                lines = lines[int(stage[2]) - 1:]
+            elif stage[0] == "tail":
+                lines = lines[-int(stage[2]):]
+            elif stage[0] == "head":
+                lines = lines[:int(stage[2])]
+            elif stage[0] == "grep":
+                needle = stage[stage.index("-e") + 1].lower()
+                lines = [f"{n}:{line}" for n, line in enumerate(lines, 1) if needle in line.lower()]
+                if not lines:
+                    return 0, "no match"
+        return 0, "".join(line + "\n" for line in lines)
 
     def commands(self) -> list[str]:
         return [script.split()[0] for script in self.calls]

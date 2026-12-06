@@ -6,12 +6,16 @@ decides a refusal. The text is the `file:line:content` output of `tools.active_l
 
 The model is small on purpose, and the replies say what it leaves out: include files are listed, not followed;
 regex server names, variables and `[PATH=]` / `[HOST=]` ini sections are not evaluated.
+
+`declared_logs` lists every log file these lines name, for the `logs` tool and for the rule that lets a declared log
+outside the readable roots be read (policy.is_declared_log).
 """
 from __future__ import annotations
 
 import dataclasses
 import fnmatch
 import itertools
+import posixpath
 import re
 from dataclasses import dataclass, field
 from typing import Iterable, Iterator
@@ -76,6 +80,7 @@ class Pool:
     version: str | None          # from /etc/php/<version>/fpm/; None on the RHEL layout (/etc/php-fpm.d)
     source: str                  # file:line of the [name] header
     directives: dict[str, str] = field(default_factory=dict)   # listen, user, pm...: the last line wins
+    sources: dict[str, str] = field(default_factory=dict)      # directive -> file:line of the line that wins
     php: list[Setting] = field(default_factory=list)          # php_value, php_flag, php_admin_value, php_admin_flag
 
     def get(self, key: str) -> str | None:
@@ -136,8 +141,25 @@ class Site:
     redirects: list[str] = field(default_factory=list)
     access_logs: list[str] = field(default_factory=list)
     error_logs: list[str] = field(default_factory=list)
+    log_sources: dict[str, str] = field(default_factory=dict)   # log path as written -> file:line that declares it
     certificates: list[str] = field(default_factory=list)
     includes: list[str] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return f"{self.server} site {' '.join(self.names) or '(no name)'}"
+
+
+@dataclass(frozen=True)
+class DeclaredLog:
+    """A log file that a line of the configuration names."""
+
+    written: str          # the path as the configuration writes it
+    path: str | None      # the absolute path on the host; None when the line names no file servergate can find
+    kind: str             # "access" or "errors": the `kind` of log_summary that reads it
+    owner: str            # what writes it: "access log of nginx site acme.example"
+    source: str           # file:line
+    note: str = ""        # why `path` is None, or what was assumed to build it
 
 
 @dataclass(frozen=True)
@@ -156,7 +178,8 @@ class Configuration:
     ini: list[Setting]           # every ini directive, in the order PHP loads the files
     scoped: list[Line]           # [PATH=] and [HOST=] section headers: not evaluated
     apache_php: list[Setting]    # php_value and friends outside any <VirtualHost>
-    fpm_logs: list[str]          # error_log of the [global] FPM sections
+    fpm_logs: list[tuple[str, str]]     # (path, file:line) of the error_log of the [global] FPM sections
+    server_logs: list[DeclaredLog]      # nginx logs outside server blocks, Apache logs outside virtual hosts
     missing: list[str]           # sections whose files were not found or not readable
     web_server_read: bool        # some nginx or Apache line was read
     complete: bool               # False when the output was clipped
@@ -197,13 +220,15 @@ def parse(text: str) -> Configuration:
     php, _ = config_lines(sections.get("php", []))
     pools, fpm_logs = fpm_pools([line for line in php if FPM_FILE.match(line.file)])
     ini, scoped = ini_settings([line for line in php if not FPM_FILE.match(line.file)])
-    sites = nginx_sites(nginx_statements(nginx))
-    vhosts, apache_php = apache_sites(apache, apache_modules(apache_other))
+    statements = nginx_statements(nginx)
+    sites = nginx_sites(statements)
+    vhosts, apache_php, apache_logs = apache_sites(apache, apache_modules(apache_other))
     sites += vhosts
     link(sites, pools)
     missing = [f"{name}: {raw[len(NOT_FOUND):]}" for name, raws in sections.items() for raw in raws
                if raw.startswith(NOT_FOUND)]
     return Configuration(sites=sites, pools=pools, ini=ini, scoped=scoped, apache_php=apache_php, fpm_logs=fpm_logs,
+                         server_logs=nginx_server_logs(statements) + apache_logs,
                          missing=missing, web_server_read=bool(nginx or apache),
                          complete=not any(raw.startswith(TRUNCATED_PREFIX) for raw in text.splitlines()))
 
@@ -363,8 +388,10 @@ def nginx_site(server: Statement, upstreams: dict[str, list[str]]) -> Site:
             site.php.extend(php_value_settings(statement))
         elif name == "access_log" and args[0] != "off":
             add(site.access_logs, args[0])
+            site.log_sources.setdefault(args[0], statement.line.source)
         elif name == "error_log":
             add(site.error_logs, args[0])
+            site.log_sources.setdefault(args[0], statement.line.source)
         elif name == "ssl_certificate":
             add(site.certificates, args[0])
         elif name == "include":
@@ -372,6 +399,20 @@ def nginx_site(server: Statement, upstreams: dict[str, list[str]]) -> Site:
     if site.docroot is None:
         site.docroot = location_root
     return site
+
+
+def nginx_server_logs(statements: list[Statement]) -> list[DeclaredLog]:
+    """The access_log and error_log lines outside server blocks: main, http, events, stream."""
+    logs: list[DeclaredLog] = []
+    for statement in statements:
+        if statement.block is not None:
+            if statement.name != "server":
+                logs += nginx_server_logs(statement.block)
+        elif statement.name in ("access_log", "error_log") and statement.args and statement.args[0] != "off":
+            kind = "access" if statement.name == "access_log" else "errors"
+            logs.append(declared_log(statement.args[0], statement.line.file, statement.line.source, kind,
+                                     f"{statement.name} of nginx, outside server blocks"))
+    return logs
 
 
 def php_value_settings(statement: Statement) -> list[Setting]:
@@ -451,11 +492,15 @@ def server_name(value: str) -> str:
     return host if separator and port.isdigit() else value
 
 
-def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site], list[Setting]]:
-    """The virtual hosts, and the php_value lines outside any of them."""
+APACHE_LOGS = {"errorlog": "errors", "customlog": "access", "transferlog": "access"}
+
+
+def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site], list[Setting], list[DeclaredLog]]:
+    """The virtual hosts, and the php_value and log lines outside any of them."""
     sites: list[Site] = []
     global_handlers: list[Handler] = []
     global_php: list[Setting] = []
+    global_logs: list[DeclaredLog] = []
     stack: list[tuple[str, str, str]] = []   # (lower-case name, name as written, arguments) of open containers
     site: Site | None = None
     for line in lines:
@@ -487,6 +532,9 @@ def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site],
         elif directive in PHP_DIRECTIVES and args:
             (site.php if site else global_php).append(
                 Setting(args[0], " ".join(args[1:]), line.source, text, directive.startswith("php_admin")))
+        elif directive in APACHE_LOGS and args and site is None:
+            global_logs.append(declared_log(args[0], line.file, line.source, APACHE_LOGS[directive],
+                                            f"{words[0]} of Apache, outside virtual hosts"))
         elif site is None:
             continue
         elif directive == "servername" and args:
@@ -495,10 +543,9 @@ def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site],
             site.names.extend(args)
         elif directive == "documentroot" and args:
             site.docroot = args[0]
-        elif directive == "errorlog" and args:
-            add(site.error_logs, args[0])
-        elif directive == "customlog" and args:
-            add(site.access_logs, args[0])
+        elif directive in APACHE_LOGS and args:
+            add(site.error_logs if directive == "errorlog" else site.access_logs, args[0])
+            site.log_sources.setdefault(args[0], line.source)
         elif directive == "sslcertificatefile" and args:
             add(site.certificates, args[0])
         elif directive in ("redirect", "redirectmatch", "redirectpermanent", "redirecttemp"):
@@ -514,7 +561,7 @@ def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site],
             site.handlers = [dataclasses.replace(handler) for handler in global_handlers]
         elif modules.php_version and modules.php_file:
             site.handlers = [Handler("module", modules.php_file, modules.php_file, version=modules.php_version)]
-    return sites, global_php
+    return sites, global_php, global_logs
 
 
 # -- PHP-FPM and ini files -----------------------------------------------------------------------------------------
@@ -541,10 +588,10 @@ def ini_setting(text: str, source: str) -> Setting | None:
     return Setting(name, ini_value(value), source, text.strip())
 
 
-def fpm_pools(lines: list[Line]) -> tuple[list[Pool], list[str]]:
-    """The pools of the PHP-FPM files, and the error_log of their [global] sections."""
+def fpm_pools(lines: list[Line]) -> tuple[list[Pool], list[tuple[str, str]]]:
+    """The pools of the PHP-FPM files, and the error_log of their [global] sections with the line that sets it."""
     pools: dict[tuple[str | None, str], Pool] = {}
-    logs: list[str] = []
+    logs: list[tuple[str, str]] = []
     for file, file_lines in itertools.groupby(lines, key=lambda line: line.file):
         in_path = PHP_VERSION.match(file)
         version = in_path.group(1) if in_path else None
@@ -563,7 +610,7 @@ def fpm_pools(lines: list[Line]) -> tuple[list[Pool], list[str]]:
                 continue
             if section == "global":
                 if name == "error_log":
-                    logs.append(f"{ini_value(value)} ({line.source})")
+                    logs.append((ini_value(value), line.source))
                 continue
             pool = pools[(version, section)]
             php = POOL_PHP.match(name)
@@ -572,6 +619,7 @@ def fpm_pools(lines: list[Line]) -> tuple[list[Pool], list[str]]:
                                         text, php.group(1).startswith("php_admin")))
             else:
                 pool.directives[name] = ini_value(value)
+                pool.sources[name] = line.source
     return list(pools.values()), logs
 
 
@@ -642,6 +690,74 @@ def link(sites: list[Site], pools: list[Pool]) -> None:
                                 else "no address can be read in it, and no upstream of that name was read")
 
 
+# -- log files -----------------------------------------------------------------------------------------------------
+
+APACHE_LOG_DIR = "/var/log/apache2"   # its value in Debian's /etc/apache2/envvars
+SERVER_ROOTS = ("/etc/httpd", "/etc/apache2")
+
+
+def log_path(written: str, file: str) -> tuple[str | None, str]:
+    """The absolute path of a log file that a line of `file` names, and what was assumed to build it; or None and
+    why the line names no file that servergate can find."""
+    value = written.strip().strip("\"'")
+    lowered = value.lower()
+    if value.startswith("|"):
+        return None, "piped to a program"
+    if lowered.startswith(("syslog", "memory:")) or lowered in ("stderr", "stdout"):
+        return None, "not written to a file"
+    note = ""
+    if "${APACHE_LOG_DIR}" in value:
+        value = value.replace("${APACHE_LOG_DIR}", APACHE_LOG_DIR)
+        note = f"${{APACHE_LOG_DIR}} read as {APACHE_LOG_DIR}, its value in Debian's /etc/apache2/envvars"
+    if "$" in value:
+        return None, "written with a variable"
+    if not value.startswith("/"):
+        root = next((root for root in SERVER_ROOTS if file.startswith(root + "/")), None)
+        if root is None:
+            return None, "a relative path, not resolved"
+        value = f"{root}/{value}"
+        note = f"relative to the Apache ServerRoot, read as {root}"
+    path = posixpath.normpath(value)
+    if path.startswith(("/dev/", "/proc/")):
+        return None, "not a regular file"
+    return path, note
+
+
+def declared_log(written: str, file: str, source: str, kind: str, owner: str) -> DeclaredLog:
+    path, note = log_path(written, file)
+    return DeclaredLog(written, path, kind, owner, source, note)
+
+
+def file_of(source: str) -> str:
+    return source.rsplit(":", 1)[0]
+
+
+def declared_logs(configuration: Configuration) -> list[DeclaredLog]:
+    """Every log file the lines read name: the sites, the web servers outside them, the PHP-FPM pools (slowlog,
+    access.log, PHP error_log), PHP-FPM itself, the ini files. Logs that an include file declares are not seen."""
+    logs: list[DeclaredLog] = []
+    for site in configuration.sites:
+        for kind, label, paths in (("access", "access log", site.access_logs), ("errors", "error log", site.error_logs)):
+            for written in paths:
+                source = site.log_sources.get(written, site.source)
+                logs.append(declared_log(written, file_of(source), source, kind, f"{label} of {site.label}"))
+    logs += configuration.server_logs
+    for pool in configuration.pools:
+        owner = f"pool {pool.name}" + (f" (PHP {pool.version})" if pool.version else "")
+        for key, label, kind in (("slowlog", "slow log", "errors"), ("access.log", "access log", "access")):
+            value = pool.get(key)
+            if value:
+                source = pool.sources.get(key, pool.source)
+                logs.append(declared_log(value, file_of(source), source, kind, f"PHP-FPM {label} of {owner}"))
+        logs += [declared_log(setting.value, setting.file, setting.source, "errors", f"PHP error_log of {owner}")
+                 for setting in pool.php if setting.name == "error_log"]
+    logs += [declared_log(path, file_of(source), source, "errors", "error_log of PHP-FPM")
+             for path, source in configuration.fpm_logs]
+    logs += [declared_log(setting.value, setting.file, setting.source, "errors", f"PHP error_log of {setting.file}")
+             for setting in configuration.ini if setting.name == "error_log"]
+    return logs
+
+
 # -- replies -------------------------------------------------------------------------------------------------------
 
 def describe_sites(configuration: Configuration) -> str:
@@ -670,7 +786,7 @@ def describe_sites(configuration: Configuration) -> str:
     idle = [pool for pool in configuration.pools if id(pool) not in linked]
     if idle:
         out += ["PHP-FPM pools that no site above points to:"] + [f"  {pool.summary()}" for pool in idle] + [""]
-    out += [f"PHP-FPM log: {log}" for log in configuration.fpm_logs]
+    out += [f"PHP-FPM log: {path} ({source})" for path, source in configuration.fpm_logs]
     out += configuration.missing
     return "\n".join(out).rstrip() + "\n"
 

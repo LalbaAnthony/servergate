@@ -66,3 +66,35 @@ def test_check_docroot_needs_a_resolved_configured_docroot():
     for real in (None, "/var/www", "/var/www/acme/sub", "/var/www/acme2"):
         with pytest.raises(Refused, match="not a WordPress docroot"):
             policy.check_docroot(config, "/var/www/x", real)
+
+
+DECLARED = "/var/www/acme/shared/logs/acme.error.log"
+
+
+@pytest.mark.parametrize("real, readable", [
+    ("/srv/logs/acme.error.log", True), ("/srv/logs/acme.error.log.1", True), ("/srv/logs/acme.error.log.12.gz", True),
+    ("/srv/logs/acme.error.log.gz", True), ("/srv/logs/acme.error.log-20261204", True),
+    ("/srv/logs/acme.error.log-2026120412.gz", True),
+    ("/srv/logs/acme.error.log.bak", False), ("/srv/logs/acme.error.logx", False), ("/srv/logs/other.log", False),
+    ("/srv/logs/sub/acme.error.log", False), ("/srv/acme.error.log", False), ("/etc/passwd", False),
+])
+def test_a_declared_log_is_its_file_or_a_rotation_in_its_resolved_directory(real, readable):
+    """The declared directory /var/www/acme/shared/logs resolves to /srv/logs on the host."""
+    assert policy.is_declared_log(DECLARED, "/srv/logs", real) is readable
+
+
+def test_a_declared_name_without_log_or_a_relative_path_opens_nothing():
+    assert not policy.is_declared_log("/etc/passwd", "/etc", "/etc/passwd")
+    assert not policy.is_declared_log("/var/www/acme/access", "/var/www/acme", "/var/www/acme/access")
+    assert not policy.is_declared_log("logs/error.log", "/etc/nginx/logs", "/etc/nginx/logs/error.log")
+
+
+def test_check_readable_takes_the_declared_logs():
+    config = Config()
+    declared = [(DECLARED, "/srv/logs")]
+    policy.check_readable(config, DECLARED, "/srv/logs/acme.error.log.1", declared)
+    with pytest.raises(Refused, match="not a log file that the web server or PHP configuration declares"):
+        policy.check_readable(config, "/srv/logs/other.log", "/srv/logs/other.log", declared)
+    with pytest.raises(Refused, match="secrets file"):
+        policy.check_readable(config, "/srv/logs/id_rsa.log", "/srv/logs/id_rsa.log",
+                              [("/srv/logs/id_rsa.log", "/srv/logs")])

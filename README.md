@@ -58,11 +58,15 @@ Restart Claude Code in that repository and approve the `servergate` server. Then
 | `php_cli`            | Command-line PHP: version, modules, ini files, `php -i`                                                                                  |
 | `php_ini`            | Every active line of the PHP ini and pool files of a SAPI, all versions, as `file:line:directive`                                        |
 | `web_server_config`  | Active nginx or Apache configuration lines, and enabled Apache modules                                                                   |
+| `logs`               | Every log file: what writes it (site, pool, PHP-FPM, php.ini), size, last write, rotations                                               |
+| `log_summary`        | What happened in a log: errors grouped by message with count and first and last time; access logs by status, path, client, busiest minute, slowest requests |
 | `list_dir`           | What is in a configuration or log directory                                                                                              |
-| `read_config_or_log` | The end of a file, or the lines containing a string                                                                                      |
+| `read_config_or_log` | The end of a file, the lines of the last minutes, a range of lines, or the lines containing a string with context; `.gz` included          |
 | `wordpress`          | WP-CLI read queries. Off by default, experimental                                                                                        |
 
 `php_ini`, `php_cli` and `web_server_config` take a `grep` argument, so the agent pulls one directive instead of two thousand lines.
+
+`logs` joins the log files to the configuration that declares them, so the agent knows which file belongs to which site or pool. A log that the configuration declares outside `/var/log`, a Plesk vhost log for instance, is readable with its rotations, and nothing else next to it. `log_summary` reads up to 20,000 lines and returns a summary of them, so the agent sees which error dominates without reading the lines.
 
 `sites` and `php_effective` read the same configuration files in one call and join them on the developer machine: a site's FastCGI address leads to its PHP-FPM pool, the pool to its PHP version and ini files. `php_effective` follows php.ini, `conf.d`, the pool's `php_value` and `php_admin_value` (or the Apache virtual host), nginx `fastcgi_param PHP_VALUE`, then the `.user.ini` or `.htaccess` at the root of the docroot. Those two files are read only there, only in a docroot that the web server configuration declares; see [docs/security.md](docs/security.md).
 

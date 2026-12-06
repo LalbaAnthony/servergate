@@ -28,6 +28,31 @@ Environment: Windows 11, uv 0.13.13, CPython 3.14.6. No host contacted, no `doct
 
 Not run: `servergate doctor` against any host; `sites` and `php_effective` against a real nginx, Apache or PHP-FPM configuration (only the samples in `tests/conftest.py`); the RHEL layout and hosting panels on a real host.
 
+### `logs`, `log_summary`, `read_config_or_log` reading modes, declared logs outside the roots
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv run pytest`, `mcp` 2.3.0                                                                          | 353 passed, 5 skipped (the POSIX `sh` tests, skipped on Windows by design)                         |
+| `uv run --with "mcp>=1.30,<2" pytest`                                                                 | 353 passed, 5 skipped                                                                               |
+| `uvx ruff check --select F,E9 src tests`                                                              | No finding                                                                                          |
+| `output.redact` over 20,000 generated access log lines (5.8 MB) and 7,000 PHP fatal errors (2.3 MB)   | 0.73 s and 0.31 s: the reason for the 20,000-line cap of `log_summary` and `since_minutes`          |
+| Rendered `LOG_FILES` under Git Bash `sh` on Windows, on a fixture tree                                | Exit 0; clock line; regular files and directories of the root three levels deep; a missing root skipped; for a declared log outside the root, only the files whose name starts with it; `@@ absent` for a declared log whose directory is missing |
+| Rendered `READ_RANGE`, `SCAN_FILE`, `SEARCH_CONTEXT` and the five `GZIP` scripts under Git Bash `sh`  | The expected lines; `--`-free context of one group; a file that is not gzip exits 1 with gzip's message |
+
+Not run: any of these tools against a real host or real logs (only the samples in the tests); the `[ -r ]` and `[ -x ]` permission marks of `LOG_FILES`, which Windows does not exercise; `stat -c` of BusyBox; logs of a hosting panel declared outside `/var/log`.
+
+### `tzdata` dependency, `logs` in the `install` section
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv lock` after adding `tzdata` to `pyproject.toml`                                                   | `tzdata` 2026.6 added; uv 0.13.13 rewrote the lock at revision 5                                    |
+| `uv run pytest`, `mcp` 2.3.0, with `tzdata`                                                           | 355 passed, 5 skipped                                                                               |
+| `uv run --with "mcp>=1.30,<2" pytest`                                                                 | 355 passed, 5 skipped                                                                               |
+| `tests/test_logparse.py` in an isolated environment without `tzdata` (`uv run --isolated --no-project`) | The two named-zone cases (`America/New_York`, `Europe/Paris` in summer) fail, read as the server's offset; with `tzdata` they pass |
+| `uvx ruff check --select F,E9 src tests`, `uv lock --check`                                           | No finding; lock up to date                                                                         |
+
+Not run: `install` in a real repository with the new `CLAUDE.md` section (only `tests/test_install.py`); a Linux or macOS machine, where the system's database comes before `tzdata`.
+
 ### Release spec and release pipeline
 
 | Run                                                                                   | Result                                                                               |
