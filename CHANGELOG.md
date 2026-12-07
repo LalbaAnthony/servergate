@@ -2,6 +2,23 @@
 
 From 0.1.0 on, the release workflow writes each section from the Conventional Commits merged into `main`: do not edit it by hand. See "Releasing" in [docs/development.md](docs/development.md).
 
+## v0.3.0 (2026-12-07)
+
+### Feat
+
+- **tools**: add node_apps, node_runtime, journal and opt-in pm2_status for Node.js hosts
+- **tools**: add logs and log_summary, read declared logs outside roots
+- **tools**: add sites and php_effective read-only tools
+
+### Fix
+
+- **output**: keep secret redaction linear on long words
+- **webconfig**: read a ProxyPass to unix:...|http:// as an HTTP backend, not PHP-FPM
+
+### Refactor
+
+- **output**: rename redact module to output
+
 ## v0.2.0 (2026-12-05)
 
 ### BREAKING CHANGE
