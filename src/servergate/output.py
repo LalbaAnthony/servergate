@@ -47,16 +47,22 @@ STATUS_PREFIXES = (Refused.prefix, NotFound.prefix, "exit ")
 # `routing` comes first and is kept as it is: the nginx and Apache directives that send a request to a backend
 # (fastcgi_pass, proxy_pass, ProxyPass...) contain `pass`, but their value is an address. Credentials written in
 # that address are masked by URL_CREDENTIALS, whatever the directive.
+# Linear on long words (base64, minified JSON, a long line of an application log): `\w*_key` starts at a word
+# boundary only, and the rest of a key name after `pass`, `token`... is at most 100 characters, taken whole (a
+# lookahead and its backreference: an atomic group in Python 3.10). Unbounded, every `pass` of a long word read up to
+# the end of the word, and a 300 KB word took minutes.
 SECRET = re.compile(
     r"""(?ix)
     (?P<routing> \b (?: (?:fastcgi|proxy|uwsgi|scgi|grpc|memcached)_pass
                       | proxypass (?:match|reverse|reversecookiedomain|reversecookiepath|inherit|interpolateenv)? ) \b )
-    | (?P<key> (?:pass(?:word|wd)?|secret|token|\w*_key|salt|authorization|credential) \w* ['"\]]* [\s,=:>]+ )
+    | (?P<key> (?:pass(?:word|wd)?|secret|token|\b\w*_key|salt|authorization|credential)
+               (?=(?P<rest>\w{0,100}))(?P=rest) ['"\]]* [\s,=:>]+ )
       (?: '[^']*' | "[^"]*" | [^\s,;)]+ )
     """
 )
 # The user and password of a URL: scheme://user:password@host. The user part may be empty (redis://:pw@host).
-URL_CREDENTIALS = re.compile(r"""(?i)\b([a-z][a-z0-9+.-]*://)[^\s/?#@:'"]*:[^\s/?#'"]*@""")
+# A scheme has at most 32 characters: unbounded, a long run of `a.a.a.` read to its end from each of its dots.
+URL_CREDENTIALS = re.compile(r"""(?i)\b([a-z][a-z0-9+.-]{0,31}://)[^\s/?#@:'"]*:[^\s/?#'"]*@""")
 MAX_OUTPUT = 60_000
 TRUNCATED_PREFIX = "[truncated"
 TRUNCATED = "\n" + TRUNCATED_PREFIX + ": output exceeded {limit} characters; narrow it with `grep` or fewer lines]"

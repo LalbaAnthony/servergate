@@ -1,4 +1,6 @@
 """The reply contract: REFUSED, NOT FOUND and exit N, and how a refusal raised below a tool reaches the agent."""
+import time
+
 import pytest
 
 from servergate.config import Config
@@ -108,3 +110,11 @@ def test_a_tool_takes_the_context_first_and_is_registered_once(scratch_tool):
         @scratch_tool
         def system(ctx: Context) -> str:
             return ""
+
+
+@pytest.mark.parametrize("text", ["y" * 300_000, "pass" * 75_000, "a_key" * 60_000, "secret_" * 40_000,
+                                  ("x" * 5000 + " ") * 60, "a." * 100_000, "a://b:" * 30_000, "a-" * 100_000])
+def test_redaction_is_linear_on_long_words(text):
+    started = time.perf_counter()
+    assert redact(text) == text
+    assert time.perf_counter() - started < 2
