@@ -13,7 +13,7 @@ COMMANDS = (serve, install, doctor, hosts)
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="servergate",
-        description="Typed, scoped, read-only access to PHP/WordPress servers for coding agents, over SSH.")
+        description="Typed, scoped, read-only access to PHP/WordPress and Node.js servers for coding agents, over SSH.")
     parser.add_argument("--version", action="version", version=f"servergate {__version__}")
     subparsers = parser.add_subparsers(dest="command")
     for command in COMMANDS:

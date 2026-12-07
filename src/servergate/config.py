@@ -34,6 +34,7 @@ class Config:
     allow_root: bool = False
     extra_roots: tuple[str, ...] = ()     # extra readable directories, e.g. an application's log folder
     wp_docroots: tuple[str, ...] = ()     # non-empty enables the wordpress tool, for these docroots only
+    pm2_status: bool = False              # enables the pm2_status tool, which runs the pm2 command line
     audit_path: Path = Path.home() / ".local/state/servergate/audit.jsonl"
 
     @classmethod
@@ -45,5 +46,6 @@ class Config:
             allow_root=env.get("SERVERGATE_ALLOW_ROOT") == "1",
             extra_roots=tuple(normalize_dir(p, "SERVERGATE_EXTRA_ROOTS") for p in split_list(env.get("SERVERGATE_EXTRA_ROOTS"))),
             wp_docroots=tuple(normalize_dir(p, "SERVERGATE_WP_DOCROOTS") for p in split_list(env.get("SERVERGATE_WP_DOCROOTS"))),
+            pm2_status=env.get("SERVERGATE_PM2_STATUS") == "1",
             audit_path=Path(audit) if audit else cls.audit_path,
         )

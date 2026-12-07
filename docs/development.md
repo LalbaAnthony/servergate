@@ -14,25 +14,26 @@ These commands are for working on the package: they run the checkout in the proj
 
 ## Tests
 
-All tests in `tests/` are offline. In `conftest.py`, every test runs with an empty home directory (no `~/.ssh/config`) and fails if it starts a real `ssh`, `scp`, `sftp` or `rsync`. The `host` fixture adds test aliases to that home and answers every `ssh` with `FakeHost`, which answers `ssh -G` and plays a small Linux host for the scripts. The tools receive `FakeHost` as their runner; code that builds its own `Inventory`, such as the command line, reaches it through `subprocess.run`.
+All tests in `tests/` are offline. In `conftest.py`, every test runs with an empty home directory (no `~/.ssh/config`) and fails if it starts a real `ssh`, `scp`, `sftp` or `rsync`. The `host` fixture adds test aliases to that home and answers every `ssh` with `FakeHost`, which answers `ssh -G` and plays a small Linux host for the scripts, the batched path resolution and file reads of the Node.js tools included. The `node_host` fixture plays a Node.js host: systemd units, PM2, Passenger, processes and sockets. The tools receive `FakeHost` as their runner; code that builds its own `Inventory`, such as the command line, reaches it through `subprocess.run`.
 
-| File                | Covers                                                                                                           |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `test_hosts.py`     | Allowlist, root refusal, hostile host values, the `ssh` command line, audit, `~/.ssh/config` parsing, `ssh -G`   |
-| `test_paths.py`     | Roots, traversal, symbolic links, secrets files, declared logs outside the roots, quoting, `grep`, context, line ranges, time windows, `.gz` |
-| `test_tools.py`     | Each tool's script and result, the tool schemas, the write tripwire, scripts run under a real local `sh`         |
-| `test_webconfig.py` | Parsing of nginx, Apache, PHP ini and PHP-FPM lines, site-to-pool joins, the order of PHP settings, declared logs |
-| `test_logparse.py`  | Times of each log format, entries and time windows, error signatures, slow logs, access log fields, the local `grep` with context |
-| `test_script.py`    | `Script.render()`: quoting, accepted types, placeholders; `SSH` refusing a script that was not rendered          |
-| `test_policy.py`    | Host patterns, readable paths, declared logs and their rotations, secret file names, docroots, per-directory PHP files |
-| `test_output.py`    | Secret patterns, clipping, the `grep` filter, the `REFUSED` / `NOT FOUND` / `exit N` replies, the tool registry  |
-| `test_config.py`    | Environment parsing                                                                                              |
-| `test_structure.py` | The layout rules behind the invariants of [security.md](security.md), and the offline guard                      |
-| `test_install.py`   | Merging, idempotence, invalid JSON, validation, the command line                                                 |
-| `test_cli.py`       | Command wiring, `serve` with an invalid configuration, `hosts`                                                   |
-| `test_spec.py`      | The release spec, the `uvx` commands written and printed, the repository URL in the documentation                |
+| File                 | Covers                                                                                                                                                                                  |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `test_hosts.py`      | Allowlist, root refusal, hostile host values, the `ssh` command line, audit, `~/.ssh/config` parsing, `ssh -G`, batched path resolution, per-document redaction                         |
+| `test_paths.py`      | Roots, traversal, symbolic links, secrets files, declared logs outside the roots (PM2 logs included), quoting, `grep`, context, line ranges, time windows, `.gz`                        |
+| `test_tools.py`      | Each tool's script and result, the tool schemas, the write tripwire, `node` and `pm2` confined to `-v` and `jlist`, every script parsed by `sh -n`, scripts run under a real local `sh` |
+| `test_webconfig.py`  | Parsing of nginx, Apache, PHP ini and PHP-FPM lines, site-to-pool joins, the order of PHP settings, declared logs, proxy backends, Passenger                                            |
+| `test_nodeconfig.py` | Parsing of processes, sockets, systemd units, Node.js installations, PM2 dumps and lists, `package.json`; the joins of `node_apps` and its replies                                      |
+| `test_logparse.py`   | Times of each log format (JSON lines of Node.js included), entries and time windows, error signatures, slow logs, access log fields, the local `grep` with context                      |
+| `test_script.py`     | `Script.render()`: quoting, accepted types, placeholders; `SSH` refusing a script that was not rendered                                                                                 |
+| `test_policy.py`     | Host patterns, readable paths, declared logs and their rotations, secret file names, docroots, per-directory PHP files, application and PM2 files, journal units                        |
+| `test_output.py`     | Secret patterns, JSON redaction, linear time on long lines, clipping, the `grep` filter, the `REFUSED` / `NOT FOUND` / `exit N` replies, the tool registry                              |
+| `test_config.py`     | Environment parsing                                                                                                                                                                     |
+| `test_structure.py`  | The layout rules behind the invariants of [security.md](security.md), and the offline guard                                                                                             |
+| `test_install.py`    | Merging, idempotence, invalid JSON, validation, the command line                                                                                                                        |
+| `test_cli.py`        | Command wiring, `serve` with an invalid configuration, `hosts`                                                                                                                          |
+| `test_spec.py`       | The release spec, the `uvx` commands written and printed, the repository URL in the documentation                                                                                       |
 
-Three tests run the remote scripts under the local `sh`; they are skipped on Windows.
+Eight tests run the remote scripts under the local `sh`; they are skipped on Windows. The `sh -n` syntax check of every script runs wherever an `sh` is on `PATH`, Git Bash included.
 
 ## Live check
 

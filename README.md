@@ -1,12 +1,12 @@
 # servergate
 
-An MCP server that gives a coding agent typed, scoped access to PHP/WordPress servers over SSH: production, staging or development. This release is read-only. Nothing is installed on the server: the agent gets typed tools ("which PHP settings does the site run with?"), never a shell.
+An MCP server that gives a coding agent typed, scoped access to PHP/WordPress and Node.js servers over SSH: production, staging or development. This release is read-only. Nothing is installed on the server: the agent gets typed tools ("which PHP settings does the site run with?", "what runs the API, and why did it restart?"), never a shell.
 
 Status: early releases, from 0.1.0 on. Each push to `main` publishes a release whose version and [CHANGELOG.md](CHANGELOG.md) section come from the Conventional Commits. See [docs/verification.md](docs/verification.md) for what has and has not been tested.
 
 ## Why
 
-On hand-built PHP hosting, the server configuration is often what breaks production, and an agent working in the Git repository cannot see it. Giving the agent SSH would also give it write access. `servergate` gives it answers instead:
+On hand-built PHP or Node.js hosting, the server configuration is often what breaks production, and an agent working in the Git repository cannot see it. Giving the agent SSH would also give it write access. `servergate` gives it answers instead:
 
 - every tool runs a fixed command; no parameter can carry a command;
 - a repository reaches only the hosts it was given, and never a root login unless you say so;
@@ -51,24 +51,30 @@ Restart Claude Code in that repository and approve the `servergate` server. Then
 | Tool                 | Answers                                                                                                                                  |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
 | `list_hosts`         | Which hosts can this repository inspect?                                                                                                 |
-| `host_overview`      | What runs there: OS, hostname, uptime and load, CPUs, memory, server time and timezone, hosting panel, web servers, PHP versions         |
-| `sites`              | Every website: names, docroot, the PHP-FPM pool or Apache module that runs it (PHP version, user, `pm`), logs, certificate, redirects    |
+| `host_overview`      | What runs there: OS, hostname, uptime and load, CPUs, memory, server time and timezone, hosting panel, web servers, PHP versions, node, PM2 daemons, Passenger |
+| `sites`              | Every website: names, docroot, the PHP-FPM pool or Apache module that runs it (PHP version, user, `pm`), the Passenger app, proxies, logs, certificate, redirects |
 | `php_effective`      | The value a PHP directive really has for one site, and every line that sets it, in the order PHP applies them                            |
+| `node_apps`          | Every Node.js application and what runs it (systemd unit, PM2 app, Passenger app, or a bare process): user, start command, root, node version, environment variable names, processes, listening addresses, the sites that proxy to it, its logs, its `package.json` |
+| `node_runtime`       | Every Node.js installation (system, nvm, n, volta, fnm, asdf, Plesk, CloudLinux, cPanel) with its version and global packages            |
+| `journal`            | The systemd journal of a Node.js service: last lines, last minutes, or the lines containing a string                                    |
+| `pm2_status`         | Live state of the PM2 apps of the login user (`pm2 jlist`): status, restarts, memory, cpu. Off by default                                |
 | `system`             | OS release, disk, memory, crontab, listening ports, top processes                                                                        |
 | `php_cli`            | Command-line PHP: version, modules, ini files, `php -i`                                                                                  |
 | `php_ini`            | Every active line of the PHP ini and pool files of a SAPI, all versions, as `file:line:directive`                                        |
 | `web_server_config`  | Active nginx or Apache configuration lines, and enabled Apache modules                                                                   |
-| `logs`               | Every log file: what writes it (site, pool, PHP-FPM, php.ini), size, last write, rotations                                               |
-| `log_summary`        | What happened in a log: errors grouped by message with count and first and last time; access logs by status, path, client, busiest minute, slowest requests |
+| `logs`               | Every log file: what writes it (site, pool, PHP-FPM, php.ini, systemd unit, PM2 app), size, last write, rotations; the Node.js services that log to the journal |
+| `log_summary`        | What happened in a log: errors grouped by message with count and first and last time, JSON logs of Node.js included; access logs by status, path, client, busiest minute, slowest requests |
 | `list_dir`           | What is in a configuration or log directory                                                                                              |
 | `read_config_or_log` | The end of a file, the lines of the last minutes, a range of lines, or the lines containing a string with context; `.gz` included          |
 | `wordpress`          | WP-CLI read queries. Off by default, experimental                                                                                        |
 
 `php_ini`, `php_cli` and `web_server_config` take a `grep` argument, so the agent pulls one directive instead of two thousand lines.
 
-`logs` joins the log files to the configuration that declares them, so the agent knows which file belongs to which site or pool. A log that the configuration declares outside `/var/log`, a Plesk vhost log for instance, is readable with its rotations, and nothing else next to it. `log_summary` reads up to 20,000 lines and returns a summary of them, so the agent sees which error dominates without reading the lines.
+`logs` joins the log files to the configuration that declares them, so the agent knows which file belongs to which site, pool or Node.js application. A log that the configuration declares outside `/var/log`, a Plesk vhost log, a file of a systemd unit's `StandardOutput=` or the out and error logs of a PM2 app for instance, is readable with its rotations (pm2-logrotate's included), and nothing else next to it. `log_summary` reads up to 20,000 lines and returns a summary of them, so the agent sees which error dominates without reading the lines.
 
 `sites` and `php_effective` read the same configuration files in one call and join them on the developer machine: a site's FastCGI address leads to its PHP-FPM pool, the pool to its PHP version and ini files. `php_effective` follows php.ini, `conf.d`, the pool's `php_value` and `php_admin_value` (or the Apache virtual host), nginx `fastcgi_param PHP_VALUE`, then the `.user.ini` or `.htaccess` at the root of the docroot. Those two files are read only there, only in a docroot that the web server configuration declares; see [docs/security.md](docs/security.md).
+
+`node_apps` joins what the host shows in one connection: processes with their systemd unit, working directory and listening sockets, the unit files that start node, npm, yarn or pm2, the PM2 homes and their `dump.pm2` (the state of the last `pm2 save`), the Passenger lines of nginx, Apache and the docroot's `.htaccess` (Plesk, cPanel, CloudLinux). A proxy target of a site leads to the application that listens there. It then reads `package.json`, `.nvmrc` and `.node-version` in the root directory of each application, and nothing else there: no `.env`, no `ecosystem.config.js`. Of the environment it shows the variable names, and the values of `NODE_ENV`, `PORT` and a few other settings only. Nothing runs npm or the application; `node -v` runs only for a binary that root or the login user owns. `pm2_status` runs the pm2 command line, which is application code: it is off unless `install --pm2-status` enabled it, and it asks only a PM2 daemon of the login user that is running.
 
 ## Configuration
 
@@ -80,6 +86,7 @@ Restart Claude Code in that repository and approve the `servergate` server. Then
 | `SERVERGATE_ALLOW_ROOT`  | `1` accepts aliases that log in as root                            | refused                                 |
 | `SERVERGATE_EXTRA_ROOTS` | Extra readable directories, such as an application's log folder    | none                                    |
 | `SERVERGATE_WP_DOCROOTS` | Docroots the `wordpress` tool may use; setting it enables the tool | tool disabled                           |
+| `SERVERGATE_PM2_STATUS`  | `1` enables the `pm2_status` tool                                  | tool disabled                           |
 | `SERVERGATE_AUDIT`       | Path of the local audit log                                        | `~/.local/state/servergate/audit.jsonl` |
 
 ## Documentation

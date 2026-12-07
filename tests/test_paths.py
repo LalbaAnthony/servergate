@@ -3,7 +3,9 @@ files that the configuration declares outside the roots."""
 import shlex
 
 import pytest
+from conftest import NODE_CONFIGURATION, NODE_FILES
 
+from servergate.tools.node import LOG_SOURCES
 from servergate.tools.sites import CONFIGURATION
 
 
@@ -227,3 +229,43 @@ def test_reading_modes_never_run_their_arguments(tools, host, arguments):
     tools.read_config_or_log("acme-prod", LOG, **arguments)
     assert host.commands()[0] == "readlink" and len(host.calls) == 2
     assert "touch" not in shlex.split(host.calls[-1])   # quoted into one word, or never sent
+
+
+# -- logs that the Node.js applications declare --------------------------------------------------------------------
+
+PM2_HOME = "/home/deploy/.pm2"
+
+
+def declare_pm2(host):
+    """No web log of the names below: the log sources of the Node.js applications are read, then the PM2 dump."""
+    host.scripts[CONFIGURATION.render().text] = (0, NODE_CONFIGURATION)
+    host.scripts[LOG_SOURCES.render().text] = (0, f"@@ units\n@@ pm2\nhome {PM2_HOME}\n")
+    host.files[f"{PM2_HOME}/dump.pm2"] = NODE_FILES[f"{PM2_HOME}/dump.pm2"]
+
+
+@pytest.mark.parametrize("path", [f"{PM2_HOME}/logs/acme-web-out.log", f"{PM2_HOME}/logs/acme-web-error.log.1",
+                                  f"{PM2_HOME}/logs/acme-web-out__2026-12-04_00-00-00.log", f"{PM2_HOME}/pm2.log"])
+def test_a_log_that_a_pm2_dump_declares_is_read(tools, host, path):
+    declare_pm2(host)
+    host.files[path] = "Error: boom\n"
+    assert tools.read_config_or_log("acme-prod", path) == "Error: boom\n"
+    assert host.calls[:3] == [f"readlink -f -- {path}", CONFIGURATION.render().text, LOG_SOURCES.render().text]
+    assert host.calls[-1] == f"tail -n 200 -- {path}"
+
+
+@pytest.mark.parametrize("path", [f"{PM2_HOME}/dump.pm2", f"{PM2_HOME}/logs/other-out.log",
+                                  f"{PM2_HOME}/module_conf.json", "/home/deploy/.bash_history"])
+def test_nothing_else_of_a_pm2_home_is_read(tools, host, path):
+    declare_pm2(host)
+    host.files[path] = "secret\n"
+    assert tools.read_config_or_log("acme-prod", path).startswith("REFUSED")
+    assert not set(host.commands()) & {"tail", "grep", "gzip", "date"}
+
+
+def test_the_node_log_sources_are_read_only_when_the_web_configuration_declares_no_log_of_that_name(
+        tools, host, site_configuration):
+    host.scripts[CONFIGURATION.render().text] = (0, site_configuration.replace(
+        "error_log /var/log/nginx/acme.error.log;", "error_log /var/www/acme/shared/logs/acme.error.log;"))
+    host.files["/var/www/acme/shared/logs/acme.error.log"] = "x\n"
+    tools.read_config_or_log("acme-prod", "/var/www/acme/shared/logs/acme.error.log")
+    assert LOG_SOURCES.render().text not in host.calls

@@ -90,6 +90,7 @@ Running `install` again with the same options changes nothing. If `.mcp.json` or
 | `--source SPEC`    | Pins SPEC in `.mcp.json` instead of this version's release tag: a commit, a fork, a local checkout   |
 | `--read-root DIR`  | Adds a readable directory on the hosts, for application logs outside `/var/log`. Repeatable          |
 | `--wp-docroot DIR` | Enables the experimental `wordpress` tool for that docroot. WP-CLI runs the site's code. Repeatable  |
+| `--pm2-status`     | Enables `pm2_status`, which runs `pm2 jlist` against the running PM2 daemons of the login user       |
 | `--allow-root`     | Accepts aliases that log in as root. Without it, such an alias is an error, or is left out of a glob |
 | `--deny-ssh`       | Also adds `deny` rules for `ssh`, `scp`, `sftp` and `rsync` in Claude Code's Bash tool               |
 | `--no-permissions` | Skips the allow rule: Claude Code asks before each tool call                                         |
@@ -99,7 +100,7 @@ Running `install` again with the same options changes nothing. If `.mcp.json` or
 
 ## Upgrading
 
-Re-run `install` from the new release, with the options of the first run: it pins the new tag. `install` replaces the whole `servergate` entry of `.mcp.json`: a `--read-root`, `--wp-docroot`, `--allow-root` or `--source` left out is dropped.
+Re-run `install` from the new release, with the options of the first run: it pins the new tag. `install` replaces the whole `servergate` entry of `.mcp.json`: a `--read-root`, `--wp-docroot`, `--pm2-status`, `--allow-root` or `--source` left out is dropped.
 
 macOS, Linux, WSL or Git Bash:
 
@@ -153,6 +154,7 @@ Nothing was installed on the machine. The build stays in uv's cache until `uv ca
 | `REFUSED: host ... is not allowed here`           | The alias is outside this repository's list                       | Re-run `install` with the right hosts                       |
 | `exit 255` and `Permission denied`                | Key not loaded in the SSH agent, or password-only host            | `ssh-add`, or see the password section                      |
 | `exit 255` and `Host key verification failed`     | First contact with that host from this machine                    | Connect once by hand to accept the key                      |
+| `journal` returns no line, or a hint about groups | The login user may not read the system journal                    | Add it to the `systemd-journal` or `adm` group on the host  |
 | `doctor`: "'servergate' not found in PATH"        | `.mcp.json` was written by 0.1.0 without `--source`               | Re-run `install` from a later release (see Upgrading)       |
 | `servergate` shown as pending approval            | Project servers need a one-time approval                          | Restart Claude Code in the repository and approve           |
 | Claude Code asks before each call                 | The folder is not trusted, or the allow rule is missing           | Check `.claude/settings.json`                               |

@@ -41,9 +41,10 @@ PARSE_LIMIT = 2_000_000
 def sites(ctx: Context, host: str) -> str:
     """Every website the nginx and Apache configuration declares: names, listen, docroot, the PHP that serves it
     (FastCGI address -> PHP-FPM pool with its PHP version, user, pm, max_children, slowlog and PHP error_log; or the
-    Apache PHP module), PHP settings the site passes itself, proxies, redirects, access and error logs,
-    certificate; then the PHP-FPM pools no site points to, and the PHP-FPM logs. Call it after host_overview,
-    before reading a site's logs or settings. Include files are listed, not followed."""
+    Apache PHP module), PHP settings the site passes itself, the Passenger application it runs (Node.js on Plesk or
+    cPanel), proxies, redirects, access and error logs, certificate; then the PHP-FPM pools no site points to, and
+    the PHP-FPM logs. Call it after host_overview, before reading a site's logs or settings; node_apps tells which
+    Node.js application answers a proxy. Include files are listed, not followed."""
     text = ctx.ssh.text(host, CONFIGURATION.render(), limit=PARSE_LIMIT)
     if text.startswith("exit "):
         return clip(text)

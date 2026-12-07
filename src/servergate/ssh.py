@@ -8,20 +8,31 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shlex
 import subprocess
 import time
+from collections import Counter
+from typing import Iterable
 
 from servergate import policy
 from servergate.config import Config
 from servergate.inventory import Inventory, Runner
-from servergate.output import MAX_OUTPUT, NotFound, Refused, clip, failure, redact
+from servergate.output import MAX_OUTPUT, NotFound, Refused, clip, failure, redact, redact_documents
 from servergate.script import Rendered, Script
 
 # Admin binaries live in /usr/sbin, which is not on a non-root PATH on Debian. C locale: stable messages.
 PREAMBLE = "PATH=$PATH:/usr/sbin:/sbin; LC_ALL=C; export PATH LC_ALL; "
 TIMEOUT = 30
 RESOLVE = Script("readlink -f -- {path}")
+# One path per line; each answer follows a line `<marker> <path>`.
+RESOLVE_ALL = Script("printf '%s\\n' {paths} | while IFS= read -r p; do printf '%s %s\\n' {marker} \"$p\"; "
+                     "readlink -f -- \"$p\"; done; true")
+
+
+def new_marker() -> str:
+    """A line prefix that the files a script reads cannot forge: a new random value for each call."""
+    return "@@" + secrets.token_hex(8)
 
 
 class SSH:
@@ -32,11 +43,15 @@ class SSH:
         self.inventory = inventory or Inventory(run=run)
         self._runner = run
 
-    def text(self, host: str, script: Rendered, limit: int = MAX_OUTPUT) -> str:
+    def text(self, host: str, script: Rendered, limit: int = MAX_OUTPUT, documents: str | None = None) -> str:
         """Run a script and return what a tool may hand to the model: redacted, clipped, `exit N` on failure.
 
-        A tool that parses the output and returns a summary passes a larger `limit`, then clips its own reply."""
+        A tool that parses the output and returns a summary passes a larger `limit`, then clips its own reply. A
+        script that prints several files, each after a line starting with the marker `documents`, has each file
+        redacted on its own, a JSON file as JSON (output.redact_documents)."""
         rc, out = self._run(host, script)
+        if rc == 0 and documents:
+            return clip(redact_documents(out, documents), limit)
         return clip(redact(out if rc == 0 else failure(rc, out)), limit)
 
     def resolve(self, host: str, path: str) -> str:
@@ -45,6 +60,30 @@ class SSH:
         if rc != 0:
             raise NotFound(f"{path!r} cannot be resolved on the host (does its folder exist?)")
         return out.strip()
+
+    def resolve_all(self, host: str, paths: Iterable[str]) -> dict[str, str]:
+        """Where each path leads on the target, in one connection. A path that does not resolve is left out, and so
+        is one whose answer is not exactly one line. A path holding a line break is never sent. The output never
+        reaches the agent: each resolved path is checked by policy.py before anything is read there."""
+        asked = [path for path in dict.fromkeys(paths) if path and "\n" not in path and "\r" not in path]
+        if not asked:
+            return {}
+        marker = new_marker()
+        rc, out = self._run(host, RESOLVE_ALL.render(paths="\n".join(asked), marker=marker))
+        if rc != 0:
+            return {}
+        answers: dict[str, list[str]] = {}
+        seen: Counter[str] = Counter()
+        current: str | None = None
+        for line in out.split("\n"):
+            if line.startswith(marker + " "):
+                current = line[len(marker) + 1:]
+                seen[current] += 1
+                answers[current] = []
+            elif current is not None and line:
+                answers[current].append(line)
+        return {path: lines[0] for path, lines in answers.items()
+                if path in asked and seen[path] == 1 and len(lines) == 1 and lines[0].startswith("/")}
 
     def _run(self, host: str, script: Rendered) -> tuple[int, str]:
         """Run one POSIX sh script on the target. Returns (exit code, raw output); raises Refused before any

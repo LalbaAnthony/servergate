@@ -1,4 +1,4 @@
-"""servergate: typed, scoped, read-only access to PHP/WordPress servers for coding agents, over SSH."""
+"""servergate: typed, scoped, read-only access to PHP/WordPress and Node.js servers for coding agents, over SSH."""
 
 import shlex
 

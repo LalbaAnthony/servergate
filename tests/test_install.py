@@ -24,11 +24,19 @@ def test_fresh_repository(tmp_path, host):
 
 
 def test_the_claude_md_section_names_only_registered_tools(tmp_path, host):
-    install(tmp_path, Options(hosts=["acme-prod"], wp_docroots=["/var/www/acme/"]))
+    install(tmp_path, Options(hosts=["acme-prod"], wp_docroots=["/var/www/acme/"], pm2_status=True))
     text = (tmp_path / "CLAUDE.md").read_text()
-    named = set(re.findall(r"`([a-z_]+)`", text)) - {"servergate", "ssh", "scp", "sftp", "rsync", "fpm", "apache"}
+    named = set(re.findall(r"`([a-z0-9_]+)`", text)) - {"servergate", "ssh", "scp", "sftp", "rsync", "fpm", "apache"}
     assert named <= {spec.name for spec in registered()}, named
-    assert {"host_overview", "sites", "php_effective", "logs", "log_summary", "read_config_or_log"} <= named
+    assert {"host_overview", "sites", "php_effective", "logs", "log_summary", "read_config_or_log",
+            "node_apps", "journal", "pm2_status"} <= named
+
+
+def test_the_claude_md_section_mentions_pm2_status_only_when_enabled(tmp_path, host):
+    install(tmp_path, Options(hosts=["acme-prod"]))
+    assert "`pm2_status`" not in (tmp_path / "CLAUDE.md").read_text()
+    install(tmp_path, Options(hosts=["acme-prod"], pm2_status=True))
+    assert "- `pm2_status` gives the live state" in (tmp_path / "CLAUDE.md").read_text()
 
 
 def test_existing_files_are_merged_not_replaced(tmp_path, host):
@@ -66,10 +74,11 @@ def test_running_twice_changes_nothing_and_a_new_run_replaces_the_block(tmp_path
 
 def test_options_become_environment(tmp_path, host):
     install(tmp_path, Options(hosts=["acme-*"], extra_roots=["/var/www/acme/logs"], wp_docroots=["/var/www/acme/"],
-                              allow_root=True, permissions=False))
+                              allow_root=True, pm2_status=True, permissions=False))
     entry = read(tmp_path / ".mcp.json")["mcpServers"]["servergate"]
     assert entry["env"] == {"SERVERGATE_HOSTS": "acme-*", "SERVERGATE_EXTRA_ROOTS": "/var/www/acme/logs/",
-                            "SERVERGATE_WP_DOCROOTS": "/var/www/acme/", "SERVERGATE_ALLOW_ROOT": "1"}
+                            "SERVERGATE_WP_DOCROOTS": "/var/www/acme/", "SERVERGATE_ALLOW_ROOT": "1",
+                            "SERVERGATE_PM2_STATUS": "1"}
     assert not (tmp_path / ".claude" / "settings.json").exists()
     assert "`/var/www/acme/`" in (tmp_path / "CLAUDE.md").read_text()
 
@@ -115,3 +124,9 @@ def test_command_line(tmp_path, host, capsys):
     assert main(["install", "--hosts", "acme-root", "--dir", str(tmp_path)]) == 1
     assert "logs in as root" in capsys.readouterr().err
     assert main(["install", "--hosts", "acme-prod", "--read-root", "relative/dir", "--dir", str(tmp_path)]) == 1
+
+
+def test_pm2_status_is_enabled_from_the_command_line(tmp_path, host):
+    assert main(["install", "--hosts", "acme-prod", "--pm2-status", "--dir", str(tmp_path)]) == 0
+    env = read(tmp_path / ".mcp.json")["mcpServers"]["servergate"]["env"]
+    assert env == {"SERVERGATE_HOSTS": "acme-prod", "SERVERGATE_PM2_STATUS": "1"}

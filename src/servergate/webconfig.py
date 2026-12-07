@@ -126,6 +126,16 @@ class Handler:
         return f"FastCGI at {self.target}{where}: {self.note or 'no PHP-FPM pool of this host listens there'}"
 
 
+@dataclass(frozen=True)
+class Backend:
+    """Where a site sends requests over HTTP: an nginx proxy_pass, an Apache ProxyPass."""
+
+    target: str                  # the address as written: http://127.0.0.1:3000/, http://unix:/run/app.sock:, ...
+    source: str                  # file:line
+    where: str = ""              # the nginx location or Apache container it sits in
+    addresses: tuple[str, ...] = ()   # the servers of an nginx upstream, else empty
+
+
 @dataclass
 class Site:
     """A server block of nginx or a <VirtualHost> of Apache."""
@@ -138,6 +148,9 @@ class Site:
     handlers: list[Handler] = field(default_factory=list)
     php: list[Setting] = field(default_factory=list)   # set by the site itself: fastcgi_param PHP_VALUE, php_value
     proxies: list[str] = field(default_factory=list)
+    backends: list[Backend] = field(default_factory=list)
+    passenger: dict[str, str] = field(default_factory=dict)    # app_root, nodejs, startup_file...: the last line wins
+    passenger_source: str = ""   # file:line of its first Passenger line
     redirects: list[str] = field(default_factory=list)
     access_logs: list[str] = field(default_factory=list)
     error_logs: list[str] = field(default_factory=list)
@@ -384,6 +397,12 @@ def nginx_site(server: Statement, upstreams: dict[str, list[str]]) -> Site:
             site.handlers.append(Handler("fastcgi", shown, statement.line.source, where, addresses=servers))
         elif name in ("proxy_pass", "uwsgi_pass", "scgi_pass", "grpc_pass"):
             add(site.proxies, args[0] + (f" in `{where}`" if where else ""))
+            if name == "proxy_pass":
+                servers = tuple(upstreams.get(upstream_name(args[0]) or "", []))
+                site.backends.append(Backend(args[0], statement.line.source, where, servers))
+        elif name.startswith("passenger_") and name[len("passenger_"):] in PASSENGER_KEYS:
+            site.passenger[name[len("passenger_"):]] = args[0]
+            site.passenger_source = site.passenger_source or statement.line.source
         elif name == "fastcgi_param" and args[0].upper() in ("PHP_VALUE", "PHP_ADMIN_VALUE") and len(args) > 1:
             site.php.extend(php_value_settings(statement))
         elif name == "access_log" and args[0] != "off":
@@ -402,7 +421,7 @@ def nginx_site(server: Statement, upstreams: dict[str, list[str]]) -> Site:
 
 
 def nginx_server_logs(statements: list[Statement]) -> list[DeclaredLog]:
-    """The access_log and error_log lines outside server blocks: main, http, events, stream."""
+    """The access_log, error_log and passenger_log_file lines outside server blocks: main, http, events, stream."""
     logs: list[DeclaredLog] = []
     for statement in statements:
         if statement.block is not None:
@@ -412,7 +431,23 @@ def nginx_server_logs(statements: list[Statement]) -> list[DeclaredLog]:
             kind = "access" if statement.name == "access_log" else "errors"
             logs.append(declared_log(statement.args[0], statement.line.file, statement.line.source, kind,
                                      f"{statement.name} of nginx, outside server blocks"))
+        elif statement.name == "passenger_log_file" and statement.args:
+            logs.append(declared_log(statement.args[0], statement.line.file, statement.line.source, "errors",
+                                     "log file of Passenger in nginx: the output of its applications"))
     return logs
+
+
+# Passenger, the application server Plesk and cPanel use for Node.js: nginx passenger_<key>, Apache Passenger<Key>.
+PASSENGER_KEYS = ("enabled", "app_root", "app_type", "startup_file", "nodejs", "app_env", "user", "base_uri")
+APACHE_PASSENGER = {"passenger" + key.replace("_", ""): key for key in PASSENGER_KEYS}
+
+
+def upstream_name(target: str) -> str | None:
+    """The upstream a proxy_pass target names (http://backend/path), or None for an address or a socket."""
+    host = re.sub(r"^[a-z][a-z0-9+.-]*://", "", target.strip(), flags=re.IGNORECASE).split("/", 1)[0]
+    if not host or ":" in host or "$" in host or host.lower().startswith("unix"):
+        return None
+    return host
 
 
 def php_value_settings(statement: Statement) -> list[Setting]:
@@ -541,8 +576,14 @@ def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site],
         elif directive in APACHE_LOGS and args and site is None:
             global_logs.append(declared_log(args[0], line.file, line.source, APACHE_LOGS[directive],
                                             f"{words[0]} of Apache, outside virtual hosts"))
+        elif directive == "passengerlogfile" and args and site is None:
+            global_logs.append(declared_log(args[0], line.file, line.source, "errors",
+                                            "PassengerLogFile of Apache: the output of its applications"))
         elif site is None:
             continue
+        elif directive in APACHE_PASSENGER and args:
+            site.passenger[APACHE_PASSENGER[directive]] = args[0]
+            site.passenger_source = site.passenger_source or line.source
         elif directive == "servername" and args:
             site.names.insert(0, server_name(args[0]))
         elif directive == "serveralias":
@@ -558,6 +599,7 @@ def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site],
             site.redirects.append(text)
         elif directive in ("proxypass", "proxypassmatch") and len(args) > 1 and args[1] != "!":
             add(site.proxies, args[1])
+            site.backends.append(Backend(args[1], line.source, where))
         elif directive in ("include", "includeoptional") and args:
             add(site.includes, args[0])
     for site in sites:
@@ -781,6 +823,8 @@ def describe_sites(configuration: Configuration) -> str:
         out += [f"  php: {handler.describe()}" for handler in site.handlers] or ["  php: none declared in these lines"]
         out += [f"  php setting: {source}: {written}"
                 for source, written in dict.fromkeys((setting.source, setting.written) for setting in site.php)]
+        if passenger_app(site):
+            out.append(f"  passenger: {describe_passenger(site)}")
         out += [f"  proxy: {proxy}" for proxy in site.proxies]
         out += [f"  redirect: {redirect}" for redirect in site.redirects]
         out += [f"  access log: {path}" for path in site.access_logs]
@@ -795,6 +839,32 @@ def describe_sites(configuration: Configuration) -> str:
     out += [f"PHP-FPM log: {path} ({source})" for path, source in configuration.fpm_logs]
     out += configuration.missing
     return "\n".join(out).rstrip() + "\n"
+
+
+def passenger_app(site: Site) -> bool:
+    """Passenger runs an application for this site: a Passenger line, and Passenger not turned off."""
+    return bool(site.passenger) and site.passenger.get("enabled", "on").lower() != "off"
+
+
+def passenger_root(site: Site) -> str | None:
+    """The application root Passenger runs for `site`: its app root, else the parent of the docroot."""
+    root = site.passenger.get("app_root")
+    if root:
+        return posixpath.normpath(root) if root.startswith("/") and "$" not in root else None
+    if site.docroot and site.docroot.startswith("/") and "$" not in site.docroot:
+        return posixpath.dirname(posixpath.normpath(site.docroot))
+    return None
+
+
+def describe_passenger(site: Site) -> str:
+    root = passenger_root(site)
+    parts = [f"app root {root}" + ("" if site.passenger.get("app_root") else " (the parent of the docroot)")
+             if root else "app root not read"]
+    for key, label in (("app_type", "type"), ("startup_file", "startup file"), ("nodejs", "node"),
+                       ("app_env", "environment"), ("user", "user")):
+        if site.passenger.get(key):
+            parts.append(f"{label} {site.passenger[key]}")
+    return ", ".join(parts) + f" ({site.passenger_source}); node_apps describes it"
 
 
 def php_layers(configuration: Configuration, site: Site, handler: Handler) -> list[Layer] | None:

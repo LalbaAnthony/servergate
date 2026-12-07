@@ -1,6 +1,6 @@
 # servergate
 
-An MCP server that gives a coding agent typed, scoped access to PHP/WordPress servers over SSH (production, staging or development), with nothing installed on the server. This release is read-only. This repository is the product itself: a Python package with a `servergate` command.
+An MCP server that gives a coding agent typed, scoped access to PHP/WordPress and Node.js servers over SSH (production, staging or development), with nothing installed on the server. This release is read-only. This repository is the product itself: a Python package with a `servergate` command.
 
 ## Commands
 
@@ -16,17 +16,18 @@ An MCP server that gives a coding agent typed, scoped access to PHP/WordPress se
 
 - `src/servergate/__init__.py`: version, `REPOSITORY` (the only place that names where servergate is published), `SPEC` (its release tag), `SERVER_NAME` and `command()` for printed `uvx` lines.
 - `src/servergate/config.py`: `SERVERGATE_*` environment parsing only.
-- `src/servergate/policy.py`: every refusal rule: hosts, readable roots, declared logs outside them, secret file names, docroots, per-directory PHP files.
+- `src/servergate/policy.py`: every refusal rule: hosts, readable roots, declared logs outside them, secret file names, docroots, per-directory PHP files, Node.js application and PM2 files, journal units.
 - `src/servergate/inventory.py`: aliases from `~/.ssh/config` and `ssh -G`; never connects.
 - `src/servergate/script.py`: `Script` constants and `render()`, the only way a value enters a remote script.
-- `src/servergate/ssh.py`: the single place a remote command runs (`SSH.text`, `SSH.resolve`), audit log.
-- `src/servergate/output.py`: `Refused`, `NotFound`, `exit N`, redaction, clipping, the local `grep` filter.
-- `src/servergate/webconfig.py`: parses nginx, Apache, PHP ini and PHP-FPM lines into sites, pools, declared logs and the order of PHP settings, for `tools/sites.py`, `tools/files.py` and `tools/logs.py`; never connects.
-- `src/servergate/logparse.py`: reads log lines locally (times, error signatures, access log fields) for `tools/files.py` and `tools/logs.py`; never connects.
-- `src/servergate/tools/`: one module per family of MCP tools, each with its `Script` constants; `registry.py` holds `@tool`.
+- `src/servergate/ssh.py`: the single place a remote command runs (`SSH.text`, `SSH.resolve`, `SSH.resolve_all` for a batch of paths in one connection), audit log.
+- `src/servergate/output.py`: `Refused`, `NotFound`, `exit N`, redaction (JSON-aware for a JSON document), clipping, the local `grep` filter.
+- `src/servergate/webconfig.py`: parses nginx, Apache, PHP ini and PHP-FPM lines into sites, pools, proxy backends, Passenger settings, declared logs and the order of PHP settings, for `tools/sites.py`, `tools/files.py`, `tools/logs.py` and `tools/node.py`; never connects.
+- `src/servergate/nodeconfig.py`: parses what `tools/node.py` reads (processes, sockets, systemd units, Node.js installations, PM2 dumps and lists, `package.json`) and joins it into applications, their declared logs and roots; never connects.
+- `src/servergate/logparse.py`: reads log lines locally (times, JSON lines included, error signatures, access log fields) for `tools/files.py`, `tools/logs.py` and `tools/node.py`; never connects.
+- `src/servergate/tools/`: one module per family of MCP tools, each with its `Script` constants; `registry.py` holds `@tool`; `node.py` holds the Node.js tools and the log sources it lends to `logs.py`.
 - `src/servergate/server.py`: the MCP server built from the registry.
 - `src/servergate/commands/`: one module per CLI command (`serve`, `install`, `doctor`, `hosts`); `cli.py` wires them.
-- `tests/`: offline tests, one file per module; `conftest.py` holds the fake host (its clock, small `tail`/`head`/`grep`/`gzip -dc` pipelines), the offline guard and sample outputs of the configuration read by `sites`; `test_structure.py` checks the layout rules below.
+- `tests/`: offline tests, one file per module; `conftest.py` holds the fake host (its clock, small `tail`/`head`/`grep`/`gzip -dc` pipelines, the batched resolution and reads of `tools/node.py`), the offline guard, sample outputs of the configuration read by `sites` and of a Node.js host (`node_host` fixture); `test_structure.py` checks the layout rules below.
 - `.github/workflows/`: `release.flow.yml` runs `tests.inc.yml`, then releases on every push to `main`.
 - `docs/`: install, architecture, security, development, verification.
 

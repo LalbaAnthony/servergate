@@ -77,6 +77,45 @@ Not run: the release workflow itself on GitHub, `actionlint` on the workflow fil
 
 Not run: `servergate doctor`, against any host; `uvx --from <checkout>`; the three POSIX `sh` script tests (skipped on Windows).
 
+### Node.js tools: `node_apps`, `node_runtime`, `journal`, `pm2_status`, Node.js sources in `sites`, `logs` and `log_summary`, 7 December 2026
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv run pytest`, `mcp` 2.3.0                                                                          | 568 passed, 8 skipped (the POSIX `sh` tests, skipped on Windows by design)                         |
+| `uv run --with "mcp>=1.30,<2" pytest`                                                                 | `mcp` 1.30.0: 568 passed, 8 skipped                                                                 |
+| `uvx ruff check --select F,E9 src tests`, `uv lock --check`                                           | No finding; lock up to date                                                                         |
+| `test_every_script_parses_under_sh`: `sh -n` of every rendered `Script` constant, Git Bash `sh`       | 47 scripts parsed, none run                                                                         |
+| `output.redact` on a 300,000-character word after a key name, before the bounded key tail             | 209 s; the eight long-word cases of `test_output.py` now pass under their 2 s bound                 |
+| `redact_document` on 120,000 lines that open a JSON array or object                                   | Under the 2 s bound of `test_output.py`: only the first 20 lines are tried as the start of a document |
+
+Not run: `servergate doctor` against a Node.js host; `install` in a real repository with the Node.js lines of the `CLAUDE.md` section and the new server instructions (only `tests/test_install.py` and `tests/test_tools.py`); `node_apps`, `node_runtime`, `journal` and `pm2_status` against a real systemd, PM2 or Passenger (only the samples in `tests/conftest.py`); the eight POSIX `sh` tests, which run the discovery, batch, `pm2_status` and overview scripts (CI only); `ps -o user:32`, `journalctl --since 'N min ago'` and `pm2 jlist` on a real host; the `node -v` ownership check of `host_overview`; Plesk, cPanel and CloudLinux Node.js layouts.
+
+### Live check of the Node.js tools, Debian 13 development host, 7 December 2026
+
+Environment: Windows 11, uv 0.13.13, CPython 3.14.6 (64-bit), OpenSSH 10.2p1 client. Host: Debian 13, Apache with PHP-FPM from 5.6 to 8.6, several Node.js versions installed by `n`, a PM2 daemon of root started by its systemd unit, a Node.js process in a Docker container, Node.js processes in a login session; an unprivileged login user, not in `adm` nor `systemd-journal`. The tools were called through MCP, with the client of `doctor`, from a scratch directory.
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uvx --from <checkout> servergate install --hosts <alias> --source <checkout>`, then `doctor --host <alias>` | All 17 checks passed, the two `journal` refusals included                                     |
+| `host_overview`                                                                                       | The node of the login `PATH` with its version, `pm2 daemons running: 1`, the hosting panel          |
+| `node_runtime`                                                                                        | The system installation and every `n` version, with the version `node -v` gave and global packages |
+| `node_apps`, first run                                                                                | Every process started in the terminal of an editor written in Node.js was grouped under the editor's server, with the site that proxies to the development server: fixed, a terminal's shell now starts a new application |
+| `node_apps` after the fix                                                                             | The PM2 daemon of root with its systemd unit and the reason its sockets and dump are not shown; the container process; the development server as its own application, with its root, node version, sockets and the Apache site that proxies to it; the editor's processes apart; command line tokens redacted |
+| `sites`, `logs`                                                                                       | The Apache sites with their PHP-FPM pools and proxies; `logs` names the PM2 service among the journal units |
+| `pm2_status`, with `SERVERGATE_PM2_STATUS=1`                                                          | No `pm2` run: the only daemon belongs to root, and the login user's PM2 home has no pid file        |
+| `journal` on the PM2 service, by lines and with `since_minutes`                                       | journalctl's notice that the login user may not read the system journal, then `-- No entries --`; `--since 'N min ago'` accepted |
+| `journal` on a service that does not start Node.js                                                    | `REFUSED`                                                                                           |
+| `ps -ww -eo pid,ppid,etimes,rss,user:32,args`                                                         | Accepted by Debian 13's procps                                                                      |
+
+Observations:
+
+- `uvx` picked a 32-bit Python 3.14 installed on the Windows machine, for which `cryptography`, a dependency of `mcp`, has no wheel: the build failed before `servergate` started. `UV_PYTHON` set to the 64-bit interpreter fixed it; `doctor` passes its environment to the server it starts.
+- journalctl's "Pass -q to turn off this notice" comes back as "Pass [REDACTED] to turn off this notice": the redaction reads `Pass` as a key name.
+- PM2 shortens the process title of its modules itself: `ps -ww` does not cut it.
+- A development server run by `concurrently` from the root of a repository whose `package.json` files sit in subdirectories gets `none of package.json, .nvmrc, .node-version` for that root.
+
+Not run: a Node.js application in a systemd unit or a PM2 dump the login user can read, Passenger, `pm2 jlist` against a daemon of the login user, `log_summary` on a Node.js log, the journal of a unit the login user may read.
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.

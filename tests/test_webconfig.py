@@ -1,6 +1,8 @@
 """webconfig.py without a host: nginx, Apache, PHP ini and PHP-FPM lines, and the order of PHP settings."""
 import pytest
 
+from conftest import NODE_CONFIGURATION
+
 from servergate import webconfig
 
 
@@ -278,6 +280,63 @@ def test_nginx_logs_outside_server_blocks_and_pool_logs():
 ])
 def test_log_path(written, file, path, note):
     assert webconfig.log_path(written, file) == (path, note)
+
+
+def test_proxy_backends_keep_their_upstream_servers():
+    configuration = webconfig.parse(NODE_CONFIGURATION)
+    api, = configuration.find("api.acme.example")
+    assert [(b.target, b.source, b.where, b.addresses) for b in api.backends] == [
+        ("http://127.0.0.1:3000", "/etc/nginx/sites-enabled/api:3", "location /", ()),
+        ("http://unix:/run/acme/ws.sock:/", "/etc/nginx/sites-enabled/api:4", "location /ws", ())]
+    web, = configuration.find("www.acme.example")
+    assert web.backends[0].addresses == ("127.0.0.1:3001",) and api.handlers == []
+
+
+@pytest.mark.parametrize("target, name", [("http://acme_web", "acme_web"), ("https://acme_web/api/", "acme_web"),
+                                          ("http://127.0.0.1:3000", None), ("http://unix:/run/a.sock:/", None),
+                                          ("http://$backend", None), ("", None)])
+def test_upstream_name(target, name):
+    assert webconfig.upstream_name(target) == name
+
+
+def test_passenger_lines_of_nginx_make_an_application():
+    configuration = webconfig.parse(NODE_CONFIGURATION)
+    site, = configuration.find("panel.acme.example")
+    assert site.passenger == {"enabled": "on", "app_type": "node", "startup_file": "app.js",
+                              "nodejs": "/opt/plesk/node/20/bin/node"}
+    assert webconfig.passenger_app(site) and webconfig.passenger_root(site) == "/var/www/vhosts/acme.example"
+    assert ("  passenger: app root /var/www/vhosts/acme.example (the parent of the docroot), type node, startup file "
+            "app.js, node /opt/plesk/node/20/bin/node (/etc/nginx/sites-enabled/plesk:4); node_apps describes it"
+            ) in webconfig.describe_sites(configuration)
+    site.passenger["enabled"] = "off"
+    assert not webconfig.passenger_app(site)
+
+
+def test_passenger_lines_of_apache_and_its_log_file():
+    text = ("@@ apache\n/etc/apache2/mods-enabled/passenger.conf:2:PassengerLogFile /var/log/passenger.log\n"
+            "/etc/apache2/sites-enabled/app.conf:1:<VirtualHost *:80>\n"
+            "/etc/apache2/sites-enabled/app.conf:2:ServerName app.acme.example\n"
+            "/etc/apache2/sites-enabled/app.conf:3:DocumentRoot /srv/app/public\n"
+            "/etc/apache2/sites-enabled/app.conf:4:PassengerAppRoot /srv/app/current\n"
+            "/etc/apache2/sites-enabled/app.conf:5:PassengerStartupFile dist/main.js\n"
+            "/etc/apache2/sites-enabled/app.conf:6:ProxyPass /api unix:/run/app.sock|http://localhost/\n"
+            "/etc/apache2/sites-enabled/app.conf:7:ProxyPass /php unix:/run/php/www.sock|fcgi://localhost/\n"
+            "/etc/apache2/sites-enabled/app.conf:8:</VirtualHost>\n")
+    configuration = webconfig.parse(text)
+    site, = configuration.sites
+    assert site.passenger == {"app_root": "/srv/app/current", "startup_file": "dist/main.js"}
+    assert webconfig.passenger_root(site) == "/srv/app/current"
+    assert [handler.target for handler in site.handlers] == ["unix:/run/php/www.sock|fcgi://localhost/"]
+    assert [backend.target for backend in site.backends] == ["unix:/run/app.sock|http://localhost/"]
+    assert [(log.path, log.owner) for log in webconfig.declared_logs(configuration) if "passenger" in log.path] == [
+        ("/var/log/passenger.log", "PassengerLogFile of Apache: the output of its applications")]
+
+
+def test_an_nginx_passenger_log_file_is_declared():
+    text = "@@ nginx\n/etc/nginx/nginx.conf:1:http {\n/etc/nginx/nginx.conf:2:passenger_log_file /var/log/p.log;\n" \
+           "/etc/nginx/nginx.conf:3:}\n"
+    log, = webconfig.declared_logs(webconfig.parse(text))
+    assert (log.path, log.kind) == ("/var/log/p.log", "errors")
 
 
 @pytest.mark.parametrize("target, fastcgi", [("fcgi://127.0.0.1:9000/var/www/$1", True),

@@ -93,8 +93,70 @@ def test_check_readable_takes_the_declared_logs():
     config = Config()
     declared = [(DECLARED, "/srv/logs")]
     policy.check_readable(config, DECLARED, "/srv/logs/acme.error.log.1", declared)
-    with pytest.raises(Refused, match="not a log file that the web server or PHP configuration declares"):
+    with pytest.raises(Refused, match="not a log file that the web server or PHP configuration, a systemd unit of a "
+                                      "Node.js application or a PM2 dump declares"):
         policy.check_readable(config, "/srv/logs/other.log", "/srv/logs/other.log", declared)
     with pytest.raises(Refused, match="secrets file"):
         policy.check_readable(config, "/srv/logs/id_rsa.log", "/srv/logs/id_rsa.log",
                               [("/srv/logs/id_rsa.log", "/srv/logs")])
+
+
+@pytest.mark.parametrize("name, readable", [
+    ("acme-web-out.log", True), ("acme-web-out__2026-12-05_00-00-00.log", True),
+    ("acme-web-out__2026-12-05_00-00-00.log.gz", True), ("acme-web-out__2026-12-05.log", False),
+    ("acme-web-out__2026-12-05_00-00-00.log.bak", False), ("other-out__2026-12-05_00-00-00.log", False),
+])
+def test_pm2_logrotate_rotations_are_rotations(name, readable):
+    assert policy.is_rotation("acme-web-out.log", name) is readable
+    assert not policy.is_rotation("acme-web-out", "acme-web-out__2026-12-05_00-00-00.log")
+
+
+def test_an_application_file_only_directly_inside_a_declared_root():
+    declared = {"/srv/acme-api"}
+    policy.check_app_file(declared, "/srv/acme-api", "/srv/releases/7", "package.json", "/srv/releases/7/package.json")
+    policy.check_app_file(declared, "/srv/acme-api", "/srv/acme-api", ".nvmrc", "/srv/acme-api/.nvmrc")
+    with pytest.raises(Refused, match="not an application root declared"):
+        policy.check_app_file(declared, "/etc", "/etc", "package.json", "/etc/package.json")
+    for name, real in (("package.json", "/etc/shadow"), ("package.json", "/srv/acme-api/sub/package.json"),
+                       ("server.js", "/srv/acme-api/server.js"), (".env", "/srv/acme-api/.env"),
+                       ("package.json", "/srv/acme-api/.nvmrc")):
+        with pytest.raises(Refused, match="directly inside the application root"):
+            policy.check_app_file(declared, "/srv/acme-api", "/srv/acme-api", name, real)
+
+
+def test_a_pm2_file_only_directly_inside_a_declared_pm2_home():
+    declared = {"/home/deploy/.pm2"}
+    policy.check_pm2_file(declared, "/home/deploy/.pm2", "/home/deploy/.pm2", "dump.pm2", "/home/deploy/.pm2/dump.pm2")
+    with pytest.raises(Refused, match="not a PM2 home declared"):
+        policy.check_pm2_file(declared, "/root/.pm2", "/root/.pm2", "dump.pm2", "/root/.pm2/dump.pm2")
+    for name, real in (("dump.pm2", "/root/.pm2/dump.pm2"), ("module_conf.json", "/home/deploy/.pm2/module_conf.json"),
+                       ("dump.pm2.bak", "/home/deploy/.pm2/dump.pm2.bak")):
+        with pytest.raises(Refused, match="directly inside the PM2 home"):
+            policy.check_pm2_file(declared, "/home/deploy/.pm2", "/home/deploy/.pm2", name, real)
+
+
+@pytest.mark.parametrize("unit, template", [
+    ("acme-api.service", "acme-api.service"), ("acme-jobs@nightly.service", "acme-jobs@.service"),
+    ("acme-jobs@.service", "acme-jobs@.service"), ("app@a@b.service", "app@a@.service"),
+])
+def test_unit_template(unit, template):
+    assert policy.unit_template(unit) == template
+
+
+def test_the_journal_of_a_node_unit_only():
+    units = {"acme-api.service", "acme-jobs@.service"}
+    policy.check_journal_unit(units, "acme-api.service")
+    policy.check_journal_unit(units, "acme-jobs@nightly.service")
+    for unit in ("sshd.service", "acme-api", "acme-api.socket", "other@nightly.service"):
+        with pytest.raises(Refused, match="starts Node.js|not a systemd service name"):
+            policy.check_journal_unit(units, unit)
+    for unit in ("--vacuum-size=1", "-acme-api.service", "acme-api.service\n", "acme api.service", "../x.service",
+                 "acme-api.service;id", "*.service", ""):
+        with pytest.raises(Refused, match="not a systemd service name"):
+            policy.check_journal_unit(units, unit)
+
+
+def test_a_template_is_refused_with_the_form_of_its_instances():
+    with pytest.raises(Refused, match=r"is a template, which logs nothing itself: name one of its instances, "
+                                      r"acme-jobs@<instance>\.service"):
+        policy.check_journal_unit({"acme-jobs@.service"}, "acme-jobs@.service")

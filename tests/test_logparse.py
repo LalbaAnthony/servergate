@@ -132,3 +132,46 @@ def test_matching_merges_touching_groups(context, kept):
 def test_matching_separates_groups_that_do_not_touch():
     lines = [f"line {n}" for n in range(12)]
     assert logparse.matching(lines, "line 1", 1) == [0, 1, 2, -1, 9, 10, 11]
+
+
+EIGHT_THIRTY_UTC = int(datetime(2026, 12, 5, 8, 30, tzinfo=timezone.utc).timestamp())
+
+
+@pytest.mark.parametrize("line", [
+    f'{{"level":50,"time":{EIGHT_THIRTY_UTC}000,"pid":812,"msg":"boom"}}',
+    f'{{"level":50,"time":{EIGHT_THIRTY_UTC}.25,"msg":"boom"}}',
+    '{"name":"acme-api","hostname":"web1","pid":812,"level":50,"msg":"boom","time":"2026-12-05T08:30:00.000Z","v":0}',
+    '{"level":"error","message":"boom","timestamp":"2026-12-05T09:30:00.000+01:00"}',
+    '{"@timestamp":"2026-12-05T08:30:00Z","level":"error","message":"boom"}',
+])
+def test_json_lines_of_node_loggers_are_read_in_server_time(line):
+    server = clock()
+    when, body = logparse.stamp(line, server)
+    assert server.show(when) == "2026-12-05 09:30:00" and body == 0
+
+
+def test_a_json_line_without_a_time_this_tool_reads_has_none():
+    assert logparse.stamp('{"level":"error","message":"boom","time":"yesterday"}', clock()) is None
+    assert logparse.stamp('{"level":"error","message":"boom"}', clock()) is None
+
+
+@pytest.mark.parametrize("line, level, signature", [
+    (f'{{"level":50,"time":{EIGHT_THIRTY_UTC}000,"pid":812,"msg":"request 4521 failed: \\"ECONNREFUSED\\""}}',
+     "error", 'request N failed: "ECONNREFUSED"'),
+    (f'{{"level":60,"time":{EIGHT_THIRTY_UTC}000,"msg":"out of memory"}}', "fatal", "out of memory"),
+    (f'{{"level":45,"time":{EIGHT_THIRTY_UTC}000,"msg":"custom"}}', "warn", "custom"),
+    ('{"level":"ERROR","message":"Cannot read properties of undefined (reading \'id\')",'
+     '"timestamp":"2026-12-05T08:30:00Z"}', "error", "Cannot read properties of undefined (reading 'id')"),
+])
+def test_json_signatures_are_level_and_message(line, level, signature):
+    entry, = logparse.entries([line], clock())
+    assert logparse.signature(entry) == (level, signature)
+
+
+def test_a_node_stack_trace_stays_with_its_untimed_message():
+    found = logparse.entries(["Error: connect ECONNREFUSED 127.0.0.1:5432",
+                              "    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1555:16)",
+                              "    at process.processTicksAndRejections (node:internal/process/task_queues:95:5)",
+                              "Server listening on 3000"], clock())
+    assert [len(entry.lines()) for entry in found] == [3, 1]
+    assert all(entry.time is None for entry in found)

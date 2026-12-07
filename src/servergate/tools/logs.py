@@ -1,9 +1,10 @@
 """Log files: which ones exist, which ones the configuration declares and what writes each, and a summary of the
 end of one. Reading a log is read_config_or_log (tools/files.py), with the same path rule.
 
-`logs` reads the configuration (tools/sites.py), then lists in one call the files under /var/log and the extra
-roots, and the files of each declared log, current and rotated, wherever the configuration puts them. A declared
-file outside the readable roots is listed only when policy.is_declared_log would let it be read.
+`logs` reads the configuration (tools/sites.py) and the log sources of the Node.js applications (tools/node.py:
+systemd units, PM2 dumps), then lists in one call the files under /var/log and the extra roots, and the files of
+each declared log, current and rotated, wherever the configuration puts them. A declared file outside the readable
+roots is listed only when policy.is_declared_log would let it be read.
 """
 from __future__ import annotations
 
@@ -20,7 +21,7 @@ from servergate.output import clip
 from servergate.script import Script
 from servergate.tools.files import MAX_SINCE_MINUTES, SCAN_LINES, bounded, readable, scan, scan_notes
 from servergate.tools.registry import Context, tool
-from servergate.tools import sites
+from servergate.tools import node, sites
 from servergate.tools.sites import PARSE_LIMIT
 
 # The server's clock; the regular files of each root, three levels deep, and the directories and files the login
@@ -39,14 +40,16 @@ LOG_FILES = Script(
     "printf '%s\\n' {declared} | while IFS= read -r p; do "
     "[ -n \"$p\" ] || continue; "
     "if r=$(readlink -f -- \"${{p%/*}}/\") && [ -d \"$r\" ]; then "
-    "echo \"@@ declared $r|$p\"; "
-    "stat -c '%Y|%s|%F|%n' -- \"$r/${{p##*/}}\"* 2>/dev/null; "
-    "for f in \"$r/${{p##*/}}\"*; do if [ -f \"$f\" ] && [ ! -r \"$f\" ]; then echo \"@@ unreadable $f\"; fi; done; "
+    "echo \"@@ declared $r|$p\"; n=${{p##*/}}; "
+    "stat -c '%Y|%s|%F|%n' -- \"$r/$n\"* \"$r/${{n%.log}}__\"* 2>/dev/null; "
+    "for f in \"$r/$n\"* \"$r/${{n%.log}}__\"*; do if [ -f \"$f\" ] && [ ! -r \"$f\" ]; then "
+    "echo \"@@ unreadable $f\"; fi; done; "
     "else echo \"@@ absent $p\"; fi; "
     "done; true")
 
 LOG_ROOT = "/var/log/"
 ROTATED = re.compile(r"^(?P<base>.+?)" + policy.LOG_ROTATION + "$")
+PM2_ROTATED = re.compile(r"^(?P<stem>.+?)" + policy.PM2_ROTATION + "$")
 BINARY = re.compile(r"(?:^|/)(?:wtmp|btmp|utmp|lastlog|faillog)(?:\.\d+)?$|\.journal~?$")
 MAX_OTHER_GROUPS = 150
 
@@ -72,14 +75,16 @@ class Listing:
 @tool
 def logs(ctx: Context, host: str) -> str:
     """Every log file of the host: those the nginx, Apache, PHP-FPM and PHP configuration declares (site access and
-    error logs, pool slow logs and PHP error_log, PHP-FPM's own log), each with what writes it, then the other files
-    under /var/log and the extra roots, most recently written first. Size, last write and rotations for each.
-    A declared log outside /var/log is readable too. Read one with read_config_or_log, summarize it with
-    log_summary."""
+    error logs, pool slow logs and PHP error_log, PHP-FPM's own log, Passenger's log) and those the Node.js
+    applications declare (output files of systemd units, PM2 out and error logs), each with what writes it, then the
+    other files under /var/log and the extra roots, most recently written first. Size, last write and rotations for
+    each; then the Node.js services that log to the systemd journal. A declared log outside /var/log is readable
+    too. Read one with read_config_or_log, summarize it with log_summary, read the journal with journal."""
     text = ctx.ssh.text(host, sites.CONFIGURATION.render(), limit=PARSE_LIMIT)
     if text.startswith("exit "):
         return clip(text)
-    declared = webconfig.declared_logs(webconfig.parse(text))
+    sources = node.log_sources(ctx, host)
+    declared = webconfig.declared_logs(webconfig.parse(text)) + sources.logs
     paths = sorted({log.path for log in declared if log.path})
     roots = (LOG_ROOT,) + tuple(root for root in ctx.config.extra_roots if root != LOG_ROOT)
     listing_text = ctx.ssh.text(host, LOG_FILES.render(roots="\n".join(roots), declared="\n".join(paths)),
@@ -88,7 +93,11 @@ def logs(ctx: Context, host: str) -> str:
     if clock is None:
         return clip(listing_text)
     listing = parse_listing(ctx.config, clock, rest)
-    return clip("\n".join(describe(ctx.config, listing, declared, roots)) + "\n")
+    out = describe(ctx.config, listing, declared, roots)
+    if sources.journal_units:
+        out += ["", "Node.js services that log to the systemd journal: "
+                + ", ".join(f"journal unit=\"{unit}\"" for unit in sources.journal_units)]
+    return clip("\n".join(out) + "\n")
 
 
 def parse_listing(config: Config, clock: logparse.Clock, text: str) -> Listing:
@@ -142,8 +151,14 @@ def group(paths: list[str], files: dict[str, File]) -> dict[str, list[File]]:
     groups: dict[str, list[File]] = defaultdict(list)
     for path in paths:
         name = posixpath.basename(path)
+        pm2 = PM2_ROTATED.match(name)
         match = ROTATED.match(name)
-        base = match.group("base") if match else name
+        if pm2:
+            base = pm2.group("stem") + ".log"
+        elif match:
+            base = match.group("base")
+        else:
+            base = name
         groups[posixpath.join(posixpath.dirname(path), base)].append(files[path])
     return groups
 
@@ -236,7 +251,8 @@ def log_summary(ctx: Context, host: str, path: str, kind: Literal["errors", "acc
     """Summarize the end of a log file instead of reading it: its last `lines` lines (1 to 20000), or among them
     those written in the last `since_minutes` minutes. kind="errors": the entries grouped by message once times,
     process ids and changing numbers are removed, most frequent first, with their count, first and last time and
-    the latest line; reads nginx, Apache, PHP, PHP-FPM and its slow log, Laravel and Monolog, syslog.
+    the latest line; reads nginx, Apache, PHP, PHP-FPM and its slow log, Laravel and Monolog, syslog, PM2 with
+    timestamps, Node.js JSON logs (pino, bunyan, winston) and Node.js stack traces.
     kind="access": requests by status, the paths that answer 5xx and 4xx, clients, user agents, the busiest minute,
     and the slowest requests when each line ends with the request time. Same files as read_config_or_log; `logs`
     gives the kind of each declared log."""

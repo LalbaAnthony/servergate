@@ -9,6 +9,7 @@ it is read with the IANA time zone database, the system's or the `tzdata` packag
 """
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -117,6 +118,10 @@ def combined_time(m: re.Match[str], clock: Clock) -> datetime:
     return access_time(m)
 
 
+# ISO 8601, Laravel and Monolog: [2026-12-05 10:00:00] production.ERROR: ...   2026-12-05T10:00:00+01:00 ...
+# PM2 with --time: 2026-12-05T10:00:00: ...   journalctl -o short-iso: 2026-12-05T10:00:00+0100 host app[1]: ...
+ISO = re.compile(r"\[?(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:[.,]\d+)?(Z|[+-]\d{2}:?\d{2})?\]?")
+
 # The formats a line may start with, tried in this order.
 STARTS: list[tuple[re.Pattern[str], Callable[[re.Match[str], Clock], datetime]]] = [
     # nginx error log: 2026/12/05 10:00:00 [error] ...
@@ -125,9 +130,7 @@ STARTS: list[tuple[re.Pattern[str], Callable[[re.Match[str], Clock], datetime]]]
     (re.compile(r"\[(?:[A-Za-z]{3} )?([A-Za-z]{3}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2})(?:\.\d+)? (\d{4})\]"), apache_time),
     # PHP and PHP-FPM: [05-Dec-2026 10:00:00 UTC] PHP Warning: ...   [05-Dec-2026 10:00:00] WARNING: [pool www] ...
     (re.compile(r"\[(\d{1,2})-([A-Za-z]{3})-(\d{4}) (\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?: ([^\]\s]+))?\]"), php_time),
-    # ISO 8601, Laravel and Monolog: [2026-12-05 10:00:00] production.ERROR: ...   2026-12-05T10:00:00+01:00 ...
-    (re.compile(r"\[?(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:[.,]\d+)?(Z|[+-]\d{2}:?\d{2})?\]?"),
-     iso_time),
+    (ISO, iso_time),
     # syslog: Dec  5 10:00:00 host program[pid]: ...
     (re.compile(r"([A-Za-z]{3}) +(\d{1,2}) (\d{2}):(\d{2}):(\d{2})\b"), syslog_time),
 ]
@@ -135,8 +138,34 @@ STARTS: list[tuple[re.Pattern[str], Callable[[re.Match[str], Clock], datetime]]]
 COMBINED = re.compile(r"\[?(\d{1,2})/([A-Za-z]{3})/(\d{4}):(\d{2}):(\d{2}):(\d{2}) ([+-]\d{4})\]?")
 
 
+# Node.js JSON loggers. pino: {"level":50,"time":1796461200000,"msg":"..."}; bunyan: "time":"2026-12-05T09:00:00.000Z";
+# winston: {"level":"error","message":"...","timestamp":"2026-12-05T09:00:00.000Z"}. The time is epoch seconds,
+# epoch milliseconds or ISO 8601.
+JSON_TIME = re.compile(r'"(?:time|timestamp|@timestamp|ts)"\s*:\s*(?:(?P<ms>\d{13})(?![\d.])|(?P<s>\d{10}(?:\.\d+)?)\b'
+                       r'|"(?P<iso>[^"]+)")')
+
+
+def json_time(line: str, clock: Clock) -> tuple[datetime, int] | None:
+    """The time of a JSON log line, which is its whole text: the body starts at 0."""
+    match = JSON_TIME.search(line)
+    if not match:
+        return None
+    if match.group("ms") or match.group("s"):
+        seconds = int(match.group("ms")) / 1000 if match.group("ms") else float(match.group("s"))
+        try:
+            return datetime.fromtimestamp(seconds, clock.zone), 0
+        except (OverflowError, OSError, ValueError):
+            return None
+    written = ISO.match(match.group("iso"))
+    return moment(iso_time, written, clock, 0) if written else None
+
+
 def stamp(line: str, clock: Clock) -> tuple[datetime, int] | None:
     """When `line` was written, and where its text after the time starts; None for a line without a time."""
+    if line.startswith("{"):
+        found = json_time(line, clock)
+        if found:
+            return found
     for pattern, build in STARTS:
         match = pattern.match(line)
         if match:
@@ -176,7 +205,8 @@ def entries(lines: Iterable[str], clock: Clock) -> list[Entry]:
         stamped = stamp(line, clock)
         if stamped:
             found.append(Entry(stamped[0], line, stamped[1]))
-        elif found and found[-1].time is not None:
+        elif found and (found[-1].time is not None or line[:1].isspace()):
+            # an indented line continues the entry above, timed or not: the `    at ...` frames of a Node.js stack
             found[-1].more.append(line)
         else:
             found.append(Entry(None, line))
@@ -218,6 +248,10 @@ MONOLOG_LEVEL = re.compile(r"\s*[\w-]+\.(EMERGENCY|ALERT|CRITICAL|ERROR|WARNING|
 MONOLOG_CONTEXT = re.compile(r' (?:\{".*|\[\] \[\]|\{\} \[\])$')
 SYSLOG_PREFIX = re.compile(r"\s*\S+ ([\w./@-]+)(?:\[\d+\])?: ")
 NGINX_DETAILS = ", client: "
+JSON_LEVEL = re.compile(r'"level"\s*:\s*(?:(\d+)|"(\w+)")')
+# The first message of the line: pino writes the error object, with its own message, before `msg`.
+JSON_MESSAGE = re.compile(r'"(?:msg|message)"\s*:\s*"((?:[^"\\]|\\.)*)"')
+NUMERIC_LEVELS = {10: "trace", 20: "debug", 30: "info", 40: "warn", 50: "error", 60: "fatal"}   # pino, bunyan
 SLOW_SCRIPT = re.compile(r"^script_filename = (.*)$")
 SLOW_FRAME = re.compile(r"^\[0x[0-9a-fA-F]+\] (.+)$")
 
@@ -244,6 +278,10 @@ def signature(entry: Entry) -> tuple[str, str]:
         frame = next((m.group(1) for m in map(SLOW_FRAME.match, entry.more) if m), "no frame")
         return "slow", normalize(f"slow request: {script}, at {frame}")
     text = entry.line[entry.body:]
+    if text.startswith("{"):
+        message = JSON_MESSAGE.search(text)
+        if message:
+            return json_level(text), normalize(json_string(message.group(1)))
     level = ""
     for pattern in (NGINX_PREFIX, APACHE_PREFIX, PHP_LEVEL, FPM_LEVEL, MONOLOG_LEVEL):
         match = pattern.match(text)
@@ -259,6 +297,25 @@ def signature(entry: Entry) -> tuple[str, str]:
         text = text.split(NGINX_DETAILS, 1)[0]
     text = MONOLOG_CONTEXT.sub("", text)
     return level, normalize(text)
+
+
+def json_level(text: str) -> str:
+    """The level of a JSON log line: a pino or bunyan number, or a name (winston)."""
+    match = JSON_LEVEL.search(text)
+    if not match:
+        return ""
+    if match.group(1):
+        number = int(match.group(1))
+        return NUMERIC_LEVELS.get(number - number % 10, f"level {number}")
+    return match.group(2).lower()
+
+
+def json_string(raw: str) -> str:
+    """The text of a JSON string as written between its quotes, escapes decoded when they can be."""
+    try:
+        return json.loads(f'"{raw}"')
+    except ValueError:
+        return raw
 
 
 @dataclass

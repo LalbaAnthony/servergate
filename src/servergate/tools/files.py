@@ -2,8 +2,8 @@
 them: list a directory, read the end of a file, a range of its lines, the lines of the last minutes, or search it.
 A file whose resolved name ends in .gz, a rotated log, is decompressed on the host.
 
-A path outside the readable roots costs one more read: the configuration, to know whether it declares that file
-(policy.is_declared_log).
+A path outside the readable roots costs more reads: the web server and PHP configuration, the systemd units of the
+Node.js applications and the PM2 dumps, to know whether one of them declares that file (policy.is_declared_log).
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from servergate import logparse, policy, webconfig
 from servergate.output import TRUNCATED_PREFIX, NotFound, clip
 from servergate.script import Script
 from servergate.tools.registry import Context, tool
-from servergate.tools import sites
+from servergate.tools import node, sites
 from servergate.tools.sites import PARSE_LIMIT
 
 LIST_DIR = Script("ls -la -- {path}")
@@ -56,8 +56,9 @@ def list_dir(ctx: Context, host: str, path: str) -> str:
 def read_config_or_log(ctx: Context, host: str, path: str, grep: str = "", tail_lines: int = 200, context: int = 0,
                        from_line: int = 0, since_minutes: int = 0) -> str:
     """Read a file under /etc/nginx, /etc/apache2, /etc/httpd, /etc/php, /var/log (and the extra roots configured
-    for this repository), or a log file that the nginx, Apache or PHP configuration declares elsewhere, with its
-    rotations (`logs` lists them). A .gz file is decompressed.
+    for this repository), or a log file that the nginx, Apache or PHP configuration, a systemd unit of a Node.js
+    application or a PM2 dump declares elsewhere, with its rotations (`logs` lists them). A .gz file is
+    decompressed.
     - By default: the last `tail_lines` lines (1 to 2000).
     - `grep`: every line containing that fixed string, case-insensitive, with line numbers (500 at most), and
       `context` lines before and after each (0 to 20).
@@ -184,17 +185,21 @@ def readable(ctx: Context, host: str, path: str, declared_logs: bool = False) ->
 
 def declared_log_directories(ctx: Context, host: str, real: str) -> list[tuple[str, str]]:
     """The log files the configuration declares under the name of `real` or a name `real` is a rotation of, each
-    with its directory resolved on the host."""
-    text = ctx.ssh.text(host, sites.CONFIGURATION.render(), limit=PARSE_LIMIT)
-    if text.startswith("exit "):
-        return []
+    with its directory resolved on the host: nginx, Apache and PHP, then the Node.js applications (systemd units,
+    PM2 dumps), read only when the first declare no log of that name."""
     name = posixpath.basename(real)
+
+    def named(logs: list[webconfig.DeclaredLog]) -> list[str]:
+        return [log.path for log in logs if log.path and policy.is_rotation(posixpath.basename(log.path), name)]
+
+    text = ctx.ssh.text(host, sites.CONFIGURATION.render(), limit=PARSE_LIMIT)
+    paths = [] if text.startswith("exit ") else named(webconfig.declared_logs(webconfig.parse(text)))
+    if not paths:
+        paths = named(node.log_sources(ctx, host).logs)
     directories: dict[str, str | None] = {}
     found: list[tuple[str, str]] = []
-    for log in webconfig.declared_logs(webconfig.parse(text)):
-        if log.path is None or not policy.is_rotation(posixpath.basename(log.path), name):
-            continue
-        directory = posixpath.dirname(log.path)
+    for path in paths:
+        directory = posixpath.dirname(path)
         if directory not in directories:
             try:
                 directories[directory] = ctx.ssh.resolve(host, directory)
@@ -202,5 +207,5 @@ def declared_log_directories(ctx: Context, host: str, real: str) -> list[tuple[s
                 directories[directory] = None
         resolved = directories[directory]
         if resolved:
-            found.append((log.path, resolved))
+            found.append((path, resolved))
     return found

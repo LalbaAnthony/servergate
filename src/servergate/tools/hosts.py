@@ -33,6 +33,14 @@ for d in /etc/php/*/cli/ /etc/php/*/fpm/ /etc/php/*/apache2/ /etc/php/*/cgi/; do
 [ -f /etc/php.ini ] && echo "php ini file: /etc/php.ini"
 if command -v php >/dev/null 2>&1; then echo "php cli: $(php -v 2>/dev/null | head -n 1)"; else echo "php cli: not found"; fi
 if command -v wp >/dev/null 2>&1; then echo "wp-cli: found"; else echo "wp-cli: not found"; fi
+b=$(command -v node 2>/dev/null)
+if [ -n "$b" ] && r=$(readlink -f -- "$b"); then
+  ok=1; for x in "$r" "${{r%/*}}"; do u=$(stat -c %u -- "$x" 2>/dev/null); [ "$u" = 0 ] || [ "$u" = "$(id -u)" ] || ok=0; done
+  v="version not read: the binary belongs to another user"; [ "$ok" = 1 ] && v=$(NODE_OPTIONS= "$r" -v 2>/dev/null)
+  echo "node: $v ($b)"
+else echo "node: not on the login PATH (node_runtime looks in the usual places)"; fi
+n=$(ps -eo args= 2>/dev/null | grep -c '^PM2 v.*God Daemon'); [ "$n" -gt 0 ] && echo "pm2 daemons running: $n"
+command -v passenger-config >/dev/null 2>&1 && echo "passenger: found"
 true""")
 
 
@@ -45,6 +53,7 @@ def list_hosts(ctx: Context) -> list[str]:
 @tool
 def host_overview(ctx: Context, host: str) -> str:
     """Start here. OS, hostname, uptime and load, CPUs, memory, server time and timezone (to read log
-    timestamps), login user, a hosting panel when one is installed, web servers and PHP versions found on the
-    host, and where their configuration lives. Then call `sites`."""
+    timestamps), login user, a hosting panel when one is installed, web servers, PHP versions, the node of the
+    login PATH, running PM2 daemons and Passenger found on the host, and where their configuration lives. Then call
+    `sites` for the websites, `node_apps` for the Node.js applications."""
     return ctx.ssh.text(host, OVERVIEW.render())

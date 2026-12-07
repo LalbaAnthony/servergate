@@ -1,11 +1,14 @@
 """Which hosts can be reached, and how the ssh command line is built."""
 import json
+import shlex
 import subprocess
 
 import pytest
 
+from servergate import ssh
 from servergate.inventory import HostInfo, Inventory, ssh_config_aliases
 from servergate.ssh import PREAMBLE
+from servergate.tools.node import READ_FILES
 
 
 def test_no_host_is_reachable_until_one_is_configured(make_tools, host):
@@ -114,3 +117,39 @@ def test_inventory_describes_an_alias_once_without_connecting(home):
     assert calls == [["ssh", "-G", "--", "acme-root"]]
     ghost = inventory.describe("ghost")
     assert not ghost.resolved and not ghost.is_root and ghost.where == "?@?"
+
+
+def test_resolve_all_resolves_every_path_in_one_connection(tools, host):
+    host.links["/srv/acme-api"] = "/srv/releases/7"
+    host.missing.add("/srv/absent")
+    resolved = tools.ssh.resolve_all("acme-prod", ["/srv/acme-api", "/srv/absent", "/srv/acme-api", "/srv/x/../y",
+                                                   "/srv/new\nline", ""])
+    assert resolved == {"/srv/acme-api": "/srv/releases/7", "/srv/x/../y": "/srv/y"}
+    assert len(host.calls) == 1 and "new" not in host.calls[0]
+    assert shlex.split(host.calls[0])[2] == "/srv/acme-api\n/srv/absent\n/srv/x/../y"
+    assert tools.ssh.resolve_all("acme-prod", ["/srv/new\nline"]) == {} and len(host.calls) == 1
+
+
+def test_resolve_all_keeps_only_unambiguous_answers(tools, host, monkeypatch):
+    monkeypatch.setattr(ssh, "new_marker", lambda: "@@0123456789abcdef")
+    script = ssh.RESOLVE_ALL.render(paths="/a\n/b\n/c\n/d\n/e", marker="@@0123456789abcdef").text
+    host.scripts[script] = (0, "@@0123456789abcdef /a\n/srv/a\n@@0123456789abcdef /b\n/srv/b\n/srv/b2\n"
+                               "@@0123456789abcdef /c\nrelative\n@@0123456789abcdef /d\n/srv/d\n"
+                               "@@0123456789abcdef /d\n/srv/d\n@@0123456789abcdef /e\n/srv/e\n@@0123456789abcdef /f\n"
+                               "/srv/f\n")
+    assert tools.ssh.resolve_all("acme-prod", ["/a", "/b", "/c", "/d", "/e"]) == {"/a": "/srv/a", "/e": "/srv/e"}
+    host.scripts[script] = (1, "@@0123456789abcdef /a\n/srv/a\n")
+    assert tools.ssh.resolve_all("acme-prod", ["/a", "/b", "/c", "/d", "/e"]) == {}
+
+
+def test_documents_are_redacted_one_by_one(tools, host):
+    marker = "@@0123456789abcdef"
+    host.files["/srv/a/package.json"] = '{"name": "a", "config": {"args": "--password=\\"x\\""}}'
+    out = tools.ssh.text("acme-prod", READ_FILES.render(paths="/srv/a/package.json", marker=marker),
+                         documents=marker)
+    header, body = out.splitlines()
+    assert header.startswith(marker) and header.endswith(" /srv/a/package.json")
+    assert json.loads(body) == {"name": "a", "config": {"args": "--password=[REDACTED]"}}
+    host.scripts[READ_FILES.render(paths="/x", marker=marker).text] = (2, "token=abc123")
+    assert tools.ssh.text("acme-prod", READ_FILES.render(paths="/x", marker=marker), documents=marker) == \
+        "exit 2\ntoken=[REDACTED]"
