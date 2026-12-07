@@ -479,10 +479,16 @@ def apache_active(stack: list[tuple[str, str, str]], modules: ApacheModules) -> 
 def apache_handler(directive: str, args: list[str], line: Line, where: str) -> Handler | None:
     if directive == "sethandler" and args and args[0].lower().startswith("proxy:"):
         return Handler("fastcgi", args[0], line.source, where)
-    if directive in ("proxypass", "proxypassmatch") and len(args) > 1 \
-            and args[1].lower().startswith(("fcgi://", "unix:")):
+    if directive in ("proxypass", "proxypassmatch") and len(args) > 1 and fastcgi_target(args[1]):
         return Handler("fastcgi", args[1], line.source, where)
     return None
+
+
+def fastcgi_target(target: str) -> bool:
+    """fcgi://127.0.0.1:9000/ or unix:/run/php/x.sock|fcgi://localhost/. A unix socket followed by http:// is an
+    HTTP backend, such as a Node.js application."""
+    lowered = target.lower()
+    return lowered.startswith("fcgi://") or (lowered.startswith("unix:") and "|fcgi://" in lowered)
 
 
 def server_name(value: str) -> str:

@@ -278,3 +278,11 @@ def test_nginx_logs_outside_server_blocks_and_pool_logs():
 ])
 def test_log_path(written, file, path, note):
     assert webconfig.log_path(written, file) == (path, note)
+
+
+@pytest.mark.parametrize("target, fastcgi", [("fcgi://127.0.0.1:9000/var/www/$1", True),
+                                             ("unix:/run/php/www.sock|fcgi://localhost/", True),
+                                             ("unix:/run/app.sock|http://localhost/", False),
+                                             ("http://127.0.0.1:3000/", False)])
+def test_fastcgi_target(target, fastcgi):
+    assert webconfig.fastcgi_target(target) is fastcgi
