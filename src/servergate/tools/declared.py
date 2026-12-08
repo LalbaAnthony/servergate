@@ -15,7 +15,7 @@ from dataclasses import dataclass
 
 from servergate import nodeconfig, policy, webconfig
 from servergate.nodeconfig import File, Wanted
-from servergate.output import Failed, NotFound, Refused
+from servergate.output import Failed, Refused
 from servergate.script import Script
 from servergate.ssh import new_marker
 from servergate.tools.active_lines import active_lines
@@ -200,9 +200,9 @@ def readable(ctx: Context, host: str, path: str, declared_logs: bool = False) ->
 
 def declared_log_directories(ctx: Context, host: str, real: str) -> list[tuple[str, str]]:
     """The log files the configuration declares under the name of `real` or a name `real` is a rotation of, each
-    with its directory resolved on the host: nginx, Apache and PHP, then the Node.js applications (systemd units,
-    PM2 dumps), read only when the first declare no log of that name. A configuration that cannot be read declares
-    no log."""
+    with its directory resolved on the host, all in one connection: nginx, Apache and PHP, then the Node.js
+    applications (systemd units, PM2 dumps), read only when the first declare no log of that name. A configuration
+    that cannot be read declares no log; a directory that does not resolve declares none either."""
     name = posixpath.basename(real)
 
     def named(logs: list[webconfig.DeclaredLog]) -> list[str]:
@@ -212,16 +212,5 @@ def declared_log_directories(ctx: Context, host: str, real: str) -> list[tuple[s
     paths = named(webconfig.declared_logs(configuration)) if configuration is not None else []
     if not paths:
         paths = named(node_log_sources(ctx, host).logs)
-    directories: dict[str, str | None] = {}
-    found: list[tuple[str, str]] = []
-    for path in paths:
-        directory = posixpath.dirname(path)
-        if directory not in directories:
-            try:
-                directories[directory] = ctx.ssh.resolve(host, directory)
-            except NotFound:
-                directories[directory] = None
-        resolved = directories[directory]
-        if resolved:
-            found.append((path, resolved))
-    return found
+    directories = ctx.ssh.resolve_all(host, [posixpath.dirname(path) for path in paths])
+    return [(path, directories[posixpath.dirname(path)]) for path in paths if posixpath.dirname(path) in directories]
