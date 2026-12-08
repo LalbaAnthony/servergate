@@ -56,7 +56,7 @@ Use a host you are allowed to inspect, preferably a staging one. Record the outc
 1. Pick the module of `src/servergate/tools/` for the family of the tool, or create one and import it in `tools/__init__.py`, where the import order is the order of the tool list.
 2. Declare the script as a module-level `Script` constant. A choice is a `Literal` type alias and a dict of `Script`s keyed by its values; a value from the agent is a `{placeholder}` filled by `render()`.
 3. Write the function: `@tool`, first parameter `ctx: Context`, then the parameters the agent sends. Its docstring is what the agent reads: say what it answers and when to prefer another tool. An opt-in tool is `@tool(enabled=...)`, a predicate on the `Config`.
-4. Call `ctx.ssh.text()` for output, `ctx.ssh.resolve()` then a `policy` check for a path. Raise `Refused` or `NotFound`; never return their text yourself.
+4. Call `ctx.ssh.text()` for output returned as it is, `ctx.ssh.read()` for an output the tool parses (it raises `Failed`), `ctx.ssh.resolve()` then a `policy` check for a path. Raise `Refused` or `NotFound`; never return their text yourself.
 5. Go through the checklist in [security.md](security.md).
 6. Update the tool tables in `README.md` and `docs/architecture.md`.
 
