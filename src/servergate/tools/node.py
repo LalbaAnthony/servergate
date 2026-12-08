@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from servergate import logparse, nodeconfig, pm2, policy, systemd, webconfig
+from servergate import confparse, logparse, nodeconfig, pm2, policy, systemd, webconfig
 from servergate.config import Config
 from servergate.nodeconfig import Discovery, File, Wanted
 from servergate.output import Failed, NotFound, clip
@@ -147,7 +147,7 @@ def journal(ctx: Context, host: str, unit: str, lines: int = 200, since_minutes:
     user service gets the journal of each, one after the other."""
     text = ctx.ssh.read(host, NODE_UNITS.render())
     scopes: dict[str, set[str]] = {}
-    for found in systemd.parse_units(nodeconfig.section_lines(text).get("units", [])):
+    for found in systemd.parse_units(confparse.sections(text).get("units", [])):
         if nodeconfig.runs_node(found.command or ""):
             scopes.setdefault(found.name, set()).add(found.scope)
     policy.check_journal_unit(scopes, unit)

@@ -38,6 +38,8 @@ Developer machine                                                 Server
 | `script.py`             | `Script`, a remote script constant, and `render()`, the only way a value enters one                                   |
 | `ssh.py`                | The single place a remote command runs: `SSH.text()` for tool output, `SSH.read()` for an output the tool parses, `SSH.resolve()` and `SSH.resolve_all()` for paths; audit log |
 | `output.py`             | `Refused`, `NotFound`, `exit N` and `Failed`; secret redaction (JSON documents as JSON), clipping, the local `grep` filter      |
+| `confparse.py`          | The shapes of what the reading scripts print: `@@` sections, `file:line:content` lines, `grep -n` lines, `[section]` headers; never connects |
+| `logsource.py`          | `DeclaredLog`: a log file that a configuration line names, and its absolute path on the host; never connects          |
 | `webconfig.py`          | Parses nginx, Apache, PHP ini and PHP-FPM lines into sites, pools, proxy backends, Passenger apps, declared logs and the order of PHP settings; never connects |
 | `nodeconfig.py`         | Parses processes, sockets, Node.js installations, PM2 homes and dumps, `package.json`; joins them into applications and to the sites of `webconfig.py`; never connects |
 | `systemd.py`            | systemd unit files with their drop-ins, where a unit's standard output and error go, the unit of a cgroup; never connects |

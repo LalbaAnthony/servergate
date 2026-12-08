@@ -13,7 +13,7 @@ from __future__ import annotations
 import posixpath
 from dataclasses import dataclass
 
-from servergate import nodeconfig, policy, systemd, webconfig
+from servergate import confparse, logsource, nodeconfig, policy, systemd, webconfig
 from servergate.nodeconfig import File, Wanted
 from servergate.output import Failed, Refused
 from servergate.script import Script
@@ -42,9 +42,9 @@ PHP_SITE_FILES = " ".join(dict.fromkeys(f"{PHP_INI_FILES['fpm']} {PHP_INI_FILES[
 
 # The active lines of the web server, PHP ini and PHP-FPM files, in one call; webconfig.py joins them here.
 CONFIGURATION = Script(
-    f"echo '{webconfig.SECTION}nginx'; " + active_lines(NGINX_FILES, NO_NGINX) + "; "
-    f"echo '{webconfig.SECTION}apache'; " + APACHE_MODULES + active_lines(APACHE_FILES, NO_APACHE) + "; "
-    f"echo '{webconfig.SECTION}php'; "
+    f"echo '{confparse.SECTION}nginx'; " + active_lines(NGINX_FILES, NO_NGINX) + "; "
+    f"echo '{confparse.SECTION}apache'; " + APACHE_MODULES + active_lines(APACHE_FILES, NO_APACHE) + "; "
+    f"echo '{confparse.SECTION}php'; "
     + active_lines(PHP_SITE_FILES, "no readable PHP ini or PHP-FPM file on this host"))
 
 
@@ -165,7 +165,7 @@ def fetch(ctx: Context, host: str, wanted: list[Wanted], declared: dict[str, set
 
 @dataclass
 class NodeLogs:
-    logs: list[webconfig.DeclaredLog]
+    logs: list[logsource.DeclaredLog]
     journal_units: list[str]
 
 
@@ -205,7 +205,7 @@ def declared_log_directories(ctx: Context, host: str, real: str) -> list[tuple[s
     that cannot be read declares no log; a directory that does not resolve declares none either."""
     name = posixpath.basename(real)
 
-    def named(logs: list[webconfig.DeclaredLog]) -> list[str]:
+    def named(logs: list[logsource.DeclaredLog]) -> list[str]:
         return [log.path for log in logs if log.path and policy.is_rotation(posixpath.basename(log.path), name)]
 
     configuration = web_configuration_if_readable(ctx, host)

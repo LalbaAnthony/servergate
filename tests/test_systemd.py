@@ -3,7 +3,7 @@ cgroup."""
 import pytest
 from conftest import NODE_DISCOVERY, WORKER_LOG, worker_unit
 
-from servergate import nodeconfig, systemd
+from servergate import confparse, systemd
 
 
 @pytest.mark.parametrize("path, unit", [
@@ -17,7 +17,7 @@ def test_cgroup_unit(path, unit):
 
 
 def test_units_take_their_drop_ins_and_continuations():
-    units = {unit.name: unit for unit in systemd.parse_units(nodeconfig.section_lines(NODE_DISCOVERY)["units"])}
+    units = {unit.name: unit for unit in systemd.parse_units(confparse.sections(NODE_DISCOVERY)["units"])}
     api = units["acme-api.service"]
     assert api.files == ["/etc/systemd/system/acme-api.service", "/etc/systemd/system/acme-api.service.d/override.conf"]
     assert api.command == "/home/deploy/.nvm/versions/node/v20.11.1/bin/node server.js"

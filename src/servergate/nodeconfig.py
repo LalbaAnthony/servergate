@@ -19,13 +19,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from servergate import passenger, pm2, systemd, webconfig
+from servergate import confparse, passenger, pm2, systemd, webconfig
+from servergate.logsource import DeclaredLog, declared_log
 from servergate.pm2 import Pm2App, text_of
 from servergate.policy import APP_FILES, PM2_FILES
 from servergate.systemd import Unit
-from servergate.webconfig import Configuration, DeclaredLog, Site
-
-SECTION = "@@ "
+from servergate.webconfig import Configuration, Site
 
 # Programs that start Node.js, or are Node.js under another name.
 NODE_BINARIES = frozenset({"node", "nodejs"})
@@ -222,17 +221,6 @@ def address_key(address: str) -> str | None:
     return webconfig.address_key(target)
 
 
-def section_lines(text: str) -> dict[str, list[str]]:
-    sections: dict[str, list[str]] = {}
-    current: list[str] | None = None
-    for raw in text.splitlines():
-        if raw.startswith(SECTION):
-            current = sections.setdefault(raw[len(SECTION):].strip(), [])
-        elif current is not None:
-            current.append(raw)
-    return sections
-
-
 # -- the discovery script -----------------------------------------------------------------------------------------
 
 PS_LINE = re.compile(r"^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$")
@@ -243,7 +231,7 @@ NETSTAT_PID = re.compile(r"^(\d+)/")
 
 
 def parse_discovery(text: str) -> Discovery:
-    sections = section_lines(text)
+    sections = confparse.sections(text)
     found = Discovery()
     for raw in sections.get("processes", []):
         match = PS_LINE.match(raw)
@@ -448,16 +436,16 @@ def declared_logs(found: Discovery) -> list[DeclaredLog]:
     logs: list[DeclaredLog] = []
     for unit in found.node_units():
         for path, owner, source in systemd.unit_logs(unit):
-            logs.append(webconfig.declared_log(path, unit.files[0], source, "errors", owner))
+            logs.append(declared_log(path, unit.files[0], source, "errors", owner))
     for home in found.pm2_homes.values():
         if home.daemon or home.dump:
-            logs.append(webconfig.declared_log(posixpath.join(home.path, "pm2.log"), home.dump or home.path,
+            logs.append(declared_log(posixpath.join(home.path, "pm2.log"), home.dump or home.path,
                                                home.dump or home.path, "errors",
                                                f"log of the PM2 daemon of {home.path}: crashes and restarts of its apps"))
         for app in home.apps:
             for path, label in ((app.out_log, "output"), (app.err_log, "error output")):
                 if path and path != "/dev/null":
-                    logs.append(webconfig.declared_log(path, home.dump or home.path, home.dump or home.path, "errors",
+                    logs.append(declared_log(path, home.dump or home.path, home.dump or home.path, "errors",
                                                        f"{label} of PM2 app {app.name} ({home.path})"))
     return logs
 

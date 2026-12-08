@@ -13,9 +13,9 @@ import re
 import shlex
 from dataclasses import dataclass, field
 
-from servergate import webconfig
+from servergate import confparse
+from servergate.confparse import Line
 from servergate.policy import unit_template
-from servergate.webconfig import Line
 
 
 @dataclass
@@ -83,7 +83,7 @@ def command_words(command: str) -> list[str]:
 def parse_units(lines: list[str]) -> list[Unit]:
     """The units of the `file:line:content` lines: unit files, then drop-ins (<unit>.d/*.conf)."""
     units: dict[tuple[str, str], Unit] = {}
-    parsed, _ = webconfig.config_lines(lines)
+    parsed, _ = confparse.config_lines(lines)
     for file, file_lines in itertools.groupby(parsed, key=lambda line: line.file):
         directory, name = posixpath.split(file)
         dropin = directory.endswith(".service.d")
@@ -96,7 +96,7 @@ def parse_units(lines: list[str]) -> list[Unit]:
         section = ""
         for line in joined(list(file_lines)):
             text = line.text.strip()
-            header = webconfig.HEADER.match(text)
+            header = confparse.HEADER.match(text)
             if header:
                 section = header.group(1).strip()
                 continue

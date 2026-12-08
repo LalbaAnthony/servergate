@@ -21,6 +21,8 @@ All tests in `tests/` are offline. In `conftest.py`, every test runs with an emp
 | `test_hosts.py`      | Allowlist, root refusal, hostile host values, the `ssh` command line, audit, `~/.ssh/config` parsing, `ssh -G`, batched path resolution, per-document redaction, `SSH.read` failures    |
 | `test_paths.py`      | Roots, traversal, symbolic links, secrets files, declared logs outside the roots (PM2 logs included), quoting, `grep`, context, line ranges, time windows, `.gz`                        |
 | `test_tools.py`      | Each tool's script and result, the tool schemas, the write tripwire, `node` and `pm2` confined to `-v` and `jlist`, every script parsed by `sh -n`, scripts run under a real local `sh` |
+| `test_confparse.py`  | Sections of a script's output, `file:line:content` lines and the others, the file of a source, `[section]` headers and `grep -n` lines                                                  |
+| `test_logsource.py`  | The path of a declared log: quotes, `${APACHE_LOG_DIR}`, the Apache ServerRoot, pipes, syslog, variables, devices                                                                       |
 | `test_webconfig.py`  | Parsing of nginx, Apache, PHP ini and PHP-FPM lines, site-to-pool joins, the order of PHP settings, declared logs, proxy backends, Passenger                                            |
 | `test_nodeconfig.py` | Parsing of processes, sockets, Node.js installations, PM2 homes and dumps, `package.json`; the joins of `node_apps` and its replies                                                     |
 | `test_systemd.py`    | Unit files and drop-ins, continuations, `ExecStart` words, where standard output and error go, journal names, cgroup units                                                              |

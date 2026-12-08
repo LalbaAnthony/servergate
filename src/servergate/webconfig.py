@@ -1,6 +1,6 @@
 """Parse what `sites` and `php_effective` read in one call: nginx, Apache, PHP ini files and PHP-FPM pools.
 
-Pure functions over text that already went through `SSH.text()`, redaction included: nothing here reaches a host or
+Pure functions over text that already went through `SSH.read()`, redaction included: nothing here reaches a host or
 decides a refusal. The text is the `file:line:content` output of `tools.active_lines`, in sections that a line
 `@@ <name>` opens.
 
@@ -15,21 +15,18 @@ from __future__ import annotations
 import dataclasses
 import fnmatch
 import itertools
-import posixpath
 import re
 from dataclasses import dataclass, field
 from typing import Iterable, Iterator
 
 from servergate import passenger
+from servergate.confparse import GREP_LINE, HEADER, Line, config_lines, file_of, sections
+from servergate.logsource import DeclaredLog, declared_log
 from servergate.output import TRUNCATED_PREFIX
 
-SECTION = "@@ "            # a line `@@ <name>` opens a section of the configuration output
 ABSENT = "@@ absent"       # what a per-directory script prints when the file does not exist
 NOT_FOUND = "NOT FOUND: "
 
-LINE = re.compile(r"^(/[^:]*):(\d+):(.*)$")
-HEADER = re.compile(r"^\[([^\]]+)\]$")
-GREP_LINE = re.compile(r"^(\d+):(.*)$")
 MULTI_VALUED = frozenset({"extension", "zend_extension"})   # every line loads one more module
 APPENDED_BY_FPM = frozenset({"disable_functions", "disable_classes"})
 
@@ -45,19 +42,6 @@ NOT_MODELLED = {
 # -- model -----------------------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
-class Line:
-    """One active line of a configuration file."""
-
-    file: str
-    number: int
-    text: str
-
-    @property
-    def source(self) -> str:
-        return f"{self.file}:{self.number}"
-
-
-@dataclass(frozen=True)
 class Setting:
     """A PHP directive set somewhere: an ini line, a php_value of a pool or a virtual host, an entry of an nginx
     fastcgi_param PHP_VALUE, a line of .user.ini or .htaccess."""
@@ -70,7 +54,7 @@ class Setting:
 
     @property
     def file(self) -> str:
-        return self.source.rsplit(":", 1)[0]
+        return file_of(self.source)
 
 
 @dataclass
@@ -165,18 +149,6 @@ class Site:
 
 
 @dataclass(frozen=True)
-class DeclaredLog:
-    """A log file that a line of the configuration names."""
-
-    written: str          # the path as the configuration writes it
-    path: str | None      # the absolute path on the host; None when the line names no file servergate can find
-    kind: str             # "access" or "errors": the `kind` of log_summary that reads it
-    owner: str            # what writes it: "access log of nginx site acme.example"
-    source: str           # file:line
-    note: str = ""        # why `path` is None, or what was assumed to build it
-
-
-@dataclass(frozen=True)
 class Layer:
     """One step of the order in which PHP applies its settings."""
 
@@ -222,16 +194,10 @@ def wildcard_match(pattern: str, name: str) -> bool:
 # -- entry point -------------------------------------------------------------------------------------------------
 
 def parse(text: str) -> Configuration:
-    sections: dict[str, list[str]] = {}
-    current: list[str] | None = None
-    for raw in text.splitlines():
-        if raw.startswith(SECTION):
-            current = sections.setdefault(raw[len(SECTION):].strip(), [])
-        elif current is not None:
-            current.append(raw)
-    nginx, _ = config_lines(sections.get("nginx", []))
-    apache, apache_other = config_lines(sections.get("apache", []))
-    php, _ = config_lines(sections.get("php", []))
+    by_name = sections(text)
+    nginx, _ = config_lines(by_name.get("nginx", []))
+    apache, apache_other = config_lines(by_name.get("apache", []))
+    php, _ = config_lines(by_name.get("php", []))
     pools, fpm_logs = fpm_pools([line for line in php if FPM_FILE.match(line.file)])
     ini, scoped = ini_settings([line for line in php if not FPM_FILE.match(line.file)])
     statements = nginx_statements(nginx)
@@ -239,25 +205,12 @@ def parse(text: str) -> Configuration:
     vhosts, apache_php, apache_logs = apache_sites(apache, apache_modules(apache_other))
     sites += vhosts
     link(sites, pools)
-    missing = [f"{name}: {raw[len(NOT_FOUND):]}" for name, raws in sections.items() for raw in raws
+    missing = [f"{name}: {raw[len(NOT_FOUND):]}" for name, raws in by_name.items() for raw in raws
                if raw.startswith(NOT_FOUND)]
     return Configuration(sites=sites, pools=pools, ini=ini, scoped=scoped, apache_php=apache_php, fpm_logs=fpm_logs,
                          server_logs=nginx_server_logs(statements) + apache_logs,
                          missing=missing, web_server_read=bool(nginx or apache),
                          complete=not any(raw.startswith(TRUNCATED_PREFIX) for raw in text.splitlines()))
-
-
-def config_lines(raws: Iterable[str]) -> tuple[list[Line], list[str]]:
-    """The `file:line:content` lines, and the others (NOT FOUND, the Apache module listing)."""
-    lines: list[Line] = []
-    other: list[str] = []
-    for raw in raws:
-        match = LINE.match(raw)
-        if match:
-            lines.append(Line(match.group(1), int(match.group(2)), match.group(3)))
-        else:
-            other.append(raw)
-    return lines, other
 
 
 def add(values: list[str], value: str) -> None:
@@ -735,46 +688,6 @@ def link(sites: list[Site], pools: list[Pool]) -> None:
 
 
 # -- log files -----------------------------------------------------------------------------------------------------
-
-APACHE_LOG_DIR = "/var/log/apache2"   # its value in Debian's /etc/apache2/envvars
-SERVER_ROOTS = ("/etc/httpd", "/etc/apache2")
-
-
-def log_path(written: str, file: str) -> tuple[str | None, str]:
-    """The absolute path of a log file that a line of `file` names, and what was assumed to build it; or None and
-    why the line names no file that servergate can find."""
-    value = written.strip().strip("\"'")
-    lowered = value.lower()
-    if value.startswith("|"):
-        return None, "piped to a program"
-    if lowered.startswith(("syslog", "memory:")) or lowered in ("stderr", "stdout"):
-        return None, "not written to a file"
-    note = ""
-    if "${APACHE_LOG_DIR}" in value:
-        value = value.replace("${APACHE_LOG_DIR}", APACHE_LOG_DIR)
-        note = f"${{APACHE_LOG_DIR}} read as {APACHE_LOG_DIR}, its value in Debian's /etc/apache2/envvars"
-    if "$" in value:
-        return None, "written with a variable"
-    if not value.startswith("/"):
-        root = next((root for root in SERVER_ROOTS if file.startswith(root + "/")), None)
-        if root is None:
-            return None, "a relative path, not resolved"
-        value = f"{root}/{value}"
-        note = f"relative to the Apache ServerRoot, read as {root}"
-    path = posixpath.normpath(value)
-    if path.startswith(("/dev/", "/proc/")):
-        return None, "not a regular file"
-    return path, note
-
-
-def declared_log(written: str, file: str, source: str, kind: str, owner: str) -> DeclaredLog:
-    path, note = log_path(written, file)
-    return DeclaredLog(written, path, kind, owner, source, note)
-
-
-def file_of(source: str) -> str:
-    return source.rsplit(":", 1)[0]
-
 
 def declared_logs(configuration: Configuration) -> list[DeclaredLog]:
     """Every log file the lines read name: the sites, the web servers outside them, the PHP-FPM pools (slowlog,

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Literal
 
-from servergate import logparse, policy, webconfig
+from servergate import logparse, logsource, policy, webconfig
 from servergate.config import Config
 from servergate.output import clip
 from servergate.script import Script
@@ -197,11 +197,11 @@ def describe_group(listing: Listing, base: str, members: list[File]) -> str:
     return line
 
 
-def describe(config: Config, listing: Listing, declared: list[webconfig.DeclaredLog],
+def describe(config: Config, listing: Listing, declared: list[logsource.DeclaredLog],
              roots: tuple[str, ...]) -> list[str]:
     clock = listing.clock
     out = [f"server time {clock.show(clock.now)} (UTC{clock.offset()})", ""]
-    by_path: dict[str, list[webconfig.DeclaredLog]] = defaultdict(list)
+    by_path: dict[str, list[logsource.DeclaredLog]] = defaultdict(list)
     for log in declared:
         if log.path:
             by_path[log.path].append(log)
