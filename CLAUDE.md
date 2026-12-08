@@ -35,6 +35,7 @@ An MCP server that gives a coding agent typed, scoped access to PHP/WordPress an
 - `tests/`: offline tests, one file per module, `test_tools_<module>.py` for a module of `tools/`; `test_scripts.py` holds the write tripwire and the scripts run under `sh`, `test_server.py` the registry as the server lists it. `conftest.py` holds the fake host (its clock, small `tail`/`head`/`grep`/`gzip -dc` pipelines, `ssh.RESOLVE_ALL` and `declared.READ_FILES` recognised by their template), the offline guard and the fixtures; `tests/samples/` the outputs they answer with (the configuration read by `sites`, a Node.js host for `node_host`). `test_structure.py` checks the layout rules below.
 - `.github/workflows/`: `release.flow.yml` runs `tests.inc.yml`, then releases on every push to `main`.
 - `docs/`: install, architecture, security, development, verification.
+- `ROADMAP.md`: features not built yet. A change that builds one removes it from the file in the same change.
 
 ## Invariants
 
