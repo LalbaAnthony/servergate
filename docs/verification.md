@@ -210,6 +210,17 @@ Not run: any host (no script text changed); the eight POSIX `sh` tests (CI only)
 
 Not run: any host (no package code changed); the eight POSIX `sh` tests (CI only).
 
+### Branch `refactor/node-foundations` on Linux, Docker on the Windows developer machine, 8 December 2026
+
+Image `ghcr.io/astral-sh/uv:python3.12-bookworm` (Debian 12, `dash` as `sh`), uid 1000, the tree of `effe4a8` given by `git archive`, as CI runs it: `uv sync --locked`, then `uv run --locked pytest`.
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Every offline test, without `ss` in the image: the discovery script falls back                        | 648 passed, none skipped: the eight POSIX `sh` tests ran                                            |
+| Every offline test, with `iproute2` installed: the discovery script reads sockets with `ss`           | 648 passed, none skipped                                                                            |
+
+Not run: any host (no script text changed on the branch).
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.
