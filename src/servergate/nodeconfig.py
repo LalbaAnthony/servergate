@@ -632,14 +632,35 @@ def passenger_lines(body: str) -> dict[str, str]:
 OUTPUT_FILE = re.compile(r"^(?:append|file|truncate):(/.+)$")
 
 
+def standard_streams(unit: Unit) -> tuple[str, str]:
+    """Where a unit sends its standard output and its standard error, as systemd writes it. With systemd's defaults,
+    an unset or empty StandardOutput= is the journal, and an unset, empty or `inherit` StandardError= goes where
+    standard output goes."""
+    output = unit.last("StandardOutput") or "journal"
+    error = unit.last("StandardError") or "inherit"
+    return output, output if error == "inherit" else error
+
+
 def unit_logs(unit: Unit) -> list[tuple[str, str, str]]:
-    """(path, what writes it, file:line) of the files a unit sends its output to."""
+    """(path, what writes it, file:line) of the files a unit sends its output to: one entry when standard error goes
+    to the file of standard output."""
+    output, error = standard_streams(unit)
     logs: list[tuple[str, str, str]] = []
-    for key, label in (("StandardOutput", "standard output"), ("StandardError", "standard error")):
-        match = OUTPUT_FILE.match(unit.last(key) or "")
-        if match:
-            logs.append((match.group(1), f"{label} of systemd unit {unit.name}", unit.sources.get(key, unit.files[0])))
+    written = OUTPUT_FILE.match(output)
+    if written:
+        label = "standard output and standard error" if error == output else "standard output"
+        logs.append((written.group(1), f"{label} of systemd unit {unit.name}",
+                     unit.sources.get("StandardOutput", unit.files[0])))
+    written = OUTPUT_FILE.match(error)
+    if written and error != output:
+        logs.append((written.group(1), f"standard error of systemd unit {unit.name}",
+                     unit.sources.get("StandardError", unit.files[0])))
     return logs
+
+
+def logs_to_journal(unit: Unit) -> bool:
+    """Standard output or standard error of the unit is not sent to a file: by default, it goes to the journal."""
+    return not all(OUTPUT_FILE.match(stream) for stream in standard_streams(unit))
 
 
 def journal_name(unit: str) -> str:
@@ -731,9 +752,9 @@ def systemd_app(found: Discovery, unit: Unit, claimed: set[int]) -> App:
     port = variables.get("PORT", "")
     if port.isdigit():
         app.keys.append((f"tcp:local:{port}", f"PORT={port} in its environment"))
-    logs = unit_logs(unit)
-    app.logs = [f"{path} ({owner}, {source}): read_config_or_log, log_summary" for path, owner, source in logs]
-    if len(logs) < 2:
+    app.logs = [f"{path} ({owner}, {source}): read_config_or_log, log_summary"
+                for path, owner, source in unit_logs(unit)]
+    if logs_to_journal(unit):
         running = sorted({process.unit for process in app.processes if process.unit and process.unit != unit.name})
         app.logs.append("journal: call journal " + ", ".join(f'unit="{name}"' for name in running or
                                                              [journal_name(unit.name)]))

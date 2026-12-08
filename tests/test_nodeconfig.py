@@ -227,6 +227,43 @@ def test_logs_the_units_and_the_pm2_apps_declare():
          "/home/deploy/.pm2/dump.pm2")]
 
 
+def worker_unit(*lines: str) -> nodeconfig.Unit:
+    """The system unit acme-worker.service, which starts node, with `lines` in its [Service] section from line 3."""
+    file = "/etc/systemd/system/acme-worker.service"
+    raws = [f"{file}:1:[Service]", f"{file}:2:ExecStart=/usr/bin/node worker.js"]
+    return nodeconfig.parse_units(raws + [f"{file}:{number}:{line}" for number, line in enumerate(lines, 3)])[0]
+
+
+WORKER_LOG = "append:/var/log/acme/worker.log"
+BOTH = ("/var/log/acme/worker.log", "standard output and standard error", 3)
+
+
+@pytest.mark.parametrize("lines, logs, journal", [
+    ([], [], True),
+    ([f"StandardOutput={WORKER_LOG}"], [BOTH], False),
+    ([f"StandardOutput={WORKER_LOG}", "StandardError="], [BOTH], False),
+    ([f"StandardOutput={WORKER_LOG}", "StandardError=inherit"], [BOTH], False),
+    ([f"StandardOutput={WORKER_LOG}", f"StandardError={WORKER_LOG}"], [BOTH], False),
+    ([f"StandardOutput={WORKER_LOG}", "StandardError=journal"],
+     [("/var/log/acme/worker.log", "standard output", 3)], True),
+    (["StandardError=append:/var/log/acme/worker.err.log"],
+     [("/var/log/acme/worker.err.log", "standard error", 3)], True),
+    ([f"StandardOutput={WORKER_LOG}", "StandardError=truncate:/var/log/acme/worker.err.log"],
+     [("/var/log/acme/worker.log", "standard output", 3), ("/var/log/acme/worker.err.log", "standard error", 4)],
+     False),
+    ([f"StandardOutput={WORKER_LOG}", "StandardOutput="], [], True),
+])
+def test_standard_error_goes_where_standard_output_goes_unless_the_unit_says_otherwise(lines, logs, journal):
+    """systemd's defaults: StandardOutput=journal, StandardError=inherit."""
+    unit = worker_unit(*lines)
+    assert nodeconfig.unit_logs(unit) == [
+        (path, f"{label} of systemd unit acme-worker.service", f"/etc/systemd/system/acme-worker.service:{number}")
+        for path, label, number in logs]
+    assert nodeconfig.logs_to_journal(unit) is journal
+    app_logs = nodeconfig.systemd_app(nodeconfig.Discovery(), unit, set()).logs
+    assert any(log.startswith("journal: ") for log in app_logs) is journal
+
+
 def test_each_process_belongs_to_one_application():
     _, _, apps = joined()
     owners = {}
