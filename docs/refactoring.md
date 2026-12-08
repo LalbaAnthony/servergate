@@ -1,6 +1,6 @@
 # Refactoring plan
 
-Status: proposed on 8 December 2026. Lot 1 done on `refactor/node-foundations`, not merged; lots 2 to 6 not started. Scope: the code that grew with the Node.js tools of 0.2.0, so that the next tools land on a sound base.
+Status: proposed on 8 December 2026. Lots 1 and 2 done on `refactor/node-foundations`, not merged; lots 3 to 6 not started. Scope: the code that grew with the Node.js tools of 0.2.0, so that the next tools land on a sound base.
 
 Every lot keeps the behaviour. The text of every `Script` stays the same, so the audit log and the write tripwire do not move; the `REFUSED`, `NOT FOUND` and `exit N` replies stay identical to the character; the offline tests pass at each commit. A lot that would change a remote script is out of scope.
 
@@ -16,12 +16,12 @@ The review that led to this plan found four bugs, fixed on `develop` before any 
 ## Findings
 
 1. **Failures signalled in the text** (fixed by lot 1). `SSH.text` returns `exit N` and the output on failure, and 12 call sites in `tools/sites.py`, `tools/files.py`, `tools/logs.py` and `tools/node.py` test `startswith("exit ")`. None of them can be fooled today, because each script prints a known first line, but the next one may not: that is how the `from_line` bug happened.
-2. **Tool modules import each other.** `files` imports `node` and `sites`; `logs` imports `files`, `node` and `sites`; `node` imports `sites`. The web configuration is read in five places (`sites`, `php_effective`, `files.declared_log_directories`, `node.inspect`, `logs`): since lot 1, three let `Failed` reach the registry and two read it as declaring nothing.
-3. **One SSH connection per directory.** `files.declared_log_directories` resolves each declared log directory with its own `SSH.resolve`. On a host where many sites write an `access.log` in their own directory, reading one declared log outside the roots opens as many connections, each up to 30 s, although `SSH.resolve_all` does it in one.
+2. **Tool modules import each other** (fixed by lot 2). `files` imports `node` and `sites`; `logs` imports `files`, `node` and `sites`; `node` imports `sites`. The web configuration is read in five places (`sites`, `php_effective`, `files.declared_log_directories`, `node.inspect`, `logs`): since lot 1, three let `Failed` reach the registry and two read it as declaring nothing.
+3. **One SSH connection per directory** (fixed by lot 2). `files.declared_log_directories` resolves each declared log directory with its own `SSH.resolve`. On a host where many sites write an `access.log` in their own directory, reading one declared log outside the roots opens as many connections, each up to 30 s, although `SSH.resolve_all` does it in one.
 4. **`nodeconfig.py` does too much.** About 1,080 lines and six concerns: the model, the parsing of the discovery script (processes, sockets, systemd units, installations, PM2 homes), the planning of file reads, PM2 dumps and lists, Passenger, the assembly of applications and the replies. Passenger is split with `webconfig.py`: `nodeconfig.passenger_on` repeats `webconfig.passenger_app`, and `nodeconfig.passenger_root_of` builds a throwaway `Site` to call `webconfig.passenger_root`.
 5. **`webconfig.py` serves as a general library.** `nodeconfig.py` borrows `Line`, `config_lines`, `HEADER`, `GREP_LINE`, `apache_words`, `DeclaredLog`, `declared_log`, `log_path` and `address_key` from it. Splitting an output into `@@` sections is written twice (`webconfig.parse` and `nodeconfig.section_lines`), and `SECTION` is defined in both.
 6. **Declared files are typed by strings.** `Wanted.kind` is `"app"`, `"pm2"` or `"docroot"`, `fetch` dispatches on it with `if`/`elif`, and `declared` is a `dict[str, set[str]]` keyed by the same strings. In `policy.py`, `_check_declared_file` and `check_per_directory_file` are the same check with two messages.
-7. **Small duplicates.** `bounded` is defined in `tools/files.py` and `tools/node.py`; `MAX_SINCE_MINUTES` and `SCAN_LINES` in both; `MAX_TAIL_LINES` and `MAX_LINES` are the same 2000. `webconfig.file_of` repeats `Setting.file`.
+7. **Small duplicates.** `bounded` is defined in `tools/files.py` and `tools/node.py`; `MAX_SINCE_MINUTES` and `SCAN_LINES` in both; `MAX_TAIL_LINES` and `MAX_LINES` are the same 2000 (all fixed by lot 2, in `tools/reading.py`). `webconfig.file_of` repeats `Setting.file`.
 8. **Tests do not mirror the modules.** `tests/test_tools.py` holds about 800 lines for every tool module, while each other module has its own test file. `tests/conftest.py` carries about 460 lines, most of them sample outputs. `FakeHost.batch` finds its marker by position in the script text (`words.index("printf", 3) + 2`), so any edit of `RESOLVE_ALL` or `READ_FILES` breaks it.
 
 ## Lots
@@ -37,6 +37,8 @@ Done on `refactor/node-foundations`, 8 December 2026. Every reply stays identica
 - `ssh.py` and `output.py` change: apply the checklist of [security.md](security.md).
 
 ### Lot 2: one layer for what the host declares
+
+Done on `refactor/node-foundations`, 8 December 2026. The 47 script templates are identical to those of the previous commit; only the names of five changed (`declared.CONFIGURATION`, `declared.LOG_SOURCES`, `declared.READ_FILES`, `reading.SCAN_FILE`, `reading.SCAN_GZIP` for `files.GZIP['scan']`). Beyond the plan, the shell fragments that `CONFIGURATION` and `LOG_SOURCES` are built from moved to `declared.py` too (the nginx, Apache and PHP file lists, `UNITS`, `PM2_HOMES`): `web_server.py`, `php.py` and `node.py` take them from there, as `declared.py` may not import a tool module. `MAX_TAIL_LINES` and `node.MAX_LINES` became `reading.MAX_LINES`. The rule of `tests/test_structure.py` flags the eight imports between tool modules of the previous code, `sites` importing `php` and `web_server` included. In the `perf` commit, `SSH.resolve_all` leaves out a declared directory whose answer is not one absolute path, or whose name holds a line break; `SSH.resolve` kept such an answer whole, which no resolved file could match: both refuse the log.
 
 - `tools/declared.py`, a module without tools: `CONFIGURATION` and `web_configuration()`, `LOG_SOURCES` and `node_log_sources()`, `READ_FILES`, `fetch()` and `documents()`, `readable()` and `declared_log_directories()`.
 - `tools/reading.py`, a module without tools: `scan`, `Scan`, `scan_notes`, `bounded` and the shared limits.

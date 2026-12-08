@@ -142,6 +142,20 @@ Not run: any host; `journal` on a name that is both a system and a user service 
 
 Not run: any host (no script text changed); the eight POSIX `sh` tests (CI only).
 
+### Refactoring lot 2: `tools/declared.py` and `tools/reading.py`, branch `refactor/node-foundations`, 8 December 2026
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv run pytest`, `mcp` 2.3.0 (the lock), modules moved, before the `perf` change                      | 602 passed, 8 skipped (the POSIX `sh` tests, skipped on Windows by design)                          |
+| `uv run pytest` and `uv run --with "mcp>=1.30,<2" pytest`, after the `perf` change                    | 603 passed, 8 skipped, with `mcp` 2.3.0 and `mcp` 1.x                                               |
+| `uvx ruff check --select F,E9 src tests`, `uv lock --check`                                           | No finding; lock up to date                                                                         |
+| The template of every `Script` constant, collected as by the write tripwire, before and after         | 47 templates, identical; five constants renamed by their new module                                 |
+| `test_every_script_parses_under_sh`, Git Bash `sh`                                                    | 47 scripts parsed, none run                                                                         |
+| `test_tool_modules_never_import_one_another` against the previous modules                             | Flags 8 imports: `files` 2, `logs` 3, `node` 1, `sites` 2 (`php`, `web_server`); none after         |
+| The 5 cases of `test_paths.py` that the `perf` change touches, against the code before it             | Fail: one `readlink` per declared directory. After: one `SSH.resolve_all` for all of them           |
+
+Not run: any host (no script text changed); the eight POSIX `sh` tests (CI only).
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.
