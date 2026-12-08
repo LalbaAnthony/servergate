@@ -18,6 +18,7 @@ from pathlib import PurePath
 
 import pytest
 
+from servergate import systemd
 from servergate.config import Config
 from servergate.inventory import Inventory
 from servergate.ssh import PREAMBLE, SSH
@@ -466,3 +467,15 @@ def node_host(host):
     host.scripts[CONFIGURATION.render().text] = (0, NODE_CONFIGURATION)
     host.files.update(NODE_FILES)
     return host
+
+
+# A unit that starts node and logs to a file, for the rules on its standard streams (test_systemd.py) and what
+# node_apps says of them (test_nodeconfig.py).
+WORKER_LOG = "append:/var/log/acme/worker.log"
+
+
+def worker_unit(*lines: str) -> systemd.Unit:
+    """The system unit acme-worker.service, which starts node, with `lines` in its [Service] section from line 3."""
+    file = "/etc/systemd/system/acme-worker.service"
+    raws = [f"{file}:1:[Service]", f"{file}:2:ExecStart=/usr/bin/node worker.js"]
+    return systemd.parse_units(raws + [f"{file}:{number}:{line}" for number, line in enumerate(lines, 3)])[0]

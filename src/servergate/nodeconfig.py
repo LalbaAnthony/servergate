@@ -3,27 +3,27 @@ listening sockets; the systemd units that start Node.js; the Node.js installatio
 and the live list of `pm2 jlist`; package.json files; the websites of webconfig.py that send requests to an
 application, by proxy or through Passenger.
 
-Pure functions over text that already went through `SSH.text()`, redaction included: nothing here reaches a host or
-decides a refusal. The text is the output of the scripts of tools/node.py, in sections that a line `@@ <name>` opens.
+Pure functions over text that already went through `SSH.read()`, redaction included: nothing here reaches a host or
+decides a refusal. The text is the output of the scripts of tools/node.py and tools/declared.py, in sections that a
+line `@@ <name>` opens. systemd.py reads the units, pm2.py the JSON of PM2, passenger.py decides what Passenger runs.
 
 What the login user cannot see is said, not guessed: another user's process shows its command line and its systemd
 unit, never its working directory, its binary or its sockets; with /proc mounted `hidepid`, it does not show at all.
 """
 from __future__ import annotations
 
-import itertools
 import json
 import posixpath
 import re
-import shlex
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from servergate import webconfig
-from servergate.output import json_document
-from servergate.policy import APP_FILES, PM2_FILES, unit_template
-from servergate.webconfig import Configuration, DeclaredLog, Line, Site
+from servergate import passenger, pm2, systemd, webconfig
+from servergate.pm2 import Pm2App, text_of
+from servergate.policy import APP_FILES, PM2_FILES
+from servergate.systemd import Unit
+from servergate.webconfig import Configuration, DeclaredLog, Site
 
 SECTION = "@@ "
 
@@ -89,53 +89,6 @@ class Socket:
 
 
 @dataclass
-class Unit:
-    """A systemd service that starts Node.js: its unit file, then its drop-ins, as `file:line:content`."""
-
-    name: str                    # acme-api.service; a template keeps its @: app@.service
-    scope: str                   # "system" or "user"
-    files: list[str] = field(default_factory=list)
-    directives: list[tuple[str, str, str]] = field(default_factory=list)   # (section, name, value), in order
-    sources: dict[str, str] = field(default_factory=dict)                 # directive name -> file:line of the last
-
-    def values(self, name: str) -> list[str]:
-        """Every value of a [Service] directive, in order; an empty value resets the list, as systemd does."""
-        found: list[str] = []
-        for section, key, value in self.directives:
-            if section == "Service" and key == name:
-                found = [] if value == "" else [*found, value]
-        return found
-
-    def last(self, name: str, section: str = "Service") -> str | None:
-        found = [value for where, key, value in self.directives if where == section and key == name]
-        return found[-1] if found else None
-
-    @property
-    def command(self) -> str | None:
-        starts = self.values("ExecStart")
-        return starts[-1] if starts else None
-
-    def environment(self) -> dict[str, str]:
-        variables: dict[str, str] = {}
-        for value in self.values("Environment"):
-            for word in split_words(value):
-                name, separator, setting = word.partition("=")
-                name = name.strip("\"'")   # a quote left by redaction, which masks up to the end of the word
-                if separator and name:
-                    variables[name] = setting
-        return variables
-
-    def is_pm2_daemon(self) -> bool:
-        """The unit `pm2 startup` writes: it starts the PM2 daemon, which starts the applications."""
-        words = command_words(self.command or "")
-        return bool(words) and posixpath.basename(words[0]) in ("pm2", "pm2-runtime") and "resurrect" in words
-
-    def instance_of(self, unit: str | None) -> bool:
-        """`unit`, the unit of a process's cgroup, is this service or an instance of this template."""
-        return unit is not None and (unit == self.name or unit_template(unit) == self.name)
-
-
-@dataclass
 class Runtime:
     path: str                    # where it was found
     real: str                    # resolved on the host
@@ -147,33 +100,6 @@ class Runtime:
     @property
     def source(self) -> str:
         return next((label for marker, label in SOURCES if marker in self.real), "system")
-
-
-@dataclass
-class Pm2App:
-    """One application of a PM2 home: an entry of dump.pm2, or of `pm2 jlist` when `live`."""
-
-    home: str
-    name: str
-    pm_id: Any = None
-    mode: str = ""
-    instances: Any = None
-    script: str = ""
-    cwd: str = ""
-    interpreter: str = ""
-    node_version: str = ""
-    args: str = ""
-    out_log: str = ""
-    err_log: str = ""
-    status: str = ""
-    restarts: Any = None
-    unstable: Any = None
-    since: int | None = None     # pm_uptime: when the current process started, epoch milliseconds
-    environment: dict[str, str] = field(default_factory=dict)
-    live: bool = False
-    pid: int | None = None
-    memory: int | None = None    # bytes
-    cpu: Any = None
 
 
 @dataclass
@@ -212,7 +138,7 @@ class Discovery:
 
 @dataclass
 class File:
-    """A file read in a directory the host declares (tools/node.py fetch)."""
+    """A file read in a directory the host declares (tools/declared.py fetch)."""
 
     path: str                    # resolved path
     body: str | None = None      # None: absent
@@ -240,24 +166,9 @@ class App:
 
 # -- small helpers ---------------------------------------------------------------------------------------------
 
-def split_words(value: str) -> list[str]:
-    try:
-        return shlex.split(value)
-    except ValueError:   # an unbalanced quote
-        return value.split()
-
-
-def command_words(command: str) -> list[str]:
-    """The words of a systemd ExecStart, without its prefixes (- @ : + !) and the `env` in front of a program."""
-    words = split_words(command.lstrip("-@:+!"))
-    if words and posixpath.basename(words[0]) == "env":
-        words = list(itertools.dropwhile(lambda word: "=" in word or word.startswith("-"), words[1:]))
-    return words
-
-
 def runs_node(command: str) -> bool:
     """The command starts Node.js: node, npm, yarn, pm2..., a program of node_modules/.bin, or a shell that runs one."""
-    words = command_words(command)
+    words = systemd.command_words(command)
     if not words:
         return False
     program = posixpath.basename(words[0])
@@ -343,7 +254,7 @@ def parse_discovery(text: str) -> Discovery:
     for raw in sections.get("cgroups", []):
         match = CGROUP_LINE.match(raw)
         if match and int(match.group(1)) in found.processes:
-            found.processes[int(match.group(1))].unit = cgroup_unit(match.group(2))
+            found.processes[int(match.group(1))].unit = systemd.cgroup_unit(match.group(2))
     for raw in sections.get("links", []):
         match = PROC_LINK.search(raw)
         if match and int(match.group(1)) in found.processes:
@@ -353,19 +264,10 @@ def parse_discovery(text: str) -> Discovery:
         for pid in socket.pids:
             if pid in found.processes and socket.address not in found.processes[pid].listens:
                 found.processes[pid].listens.append(socket.address)
-    found.units = parse_units(sections.get("units", []))
+    found.units = systemd.parse_units(sections.get("units", []))
     parse_runtimes(found, sections.get("runtimes", []))
     parse_pm2(found, sections.get("pm2", []))
     return found
-
-
-def cgroup_unit(path: str) -> str | None:
-    """The innermost unit of a cgroup path: /system.slice/acme.service, .../user@1000.service/app.slice/x.service,
-    /user.slice/user-1000.slice/session-3.scope, /system.slice/docker-<id>.scope."""
-    for part in reversed(path.strip().split("/")):
-        if part.endswith((".service", ".scope")):
-            return part
-    return None
 
 
 def parse_sockets(lines: list[str]) -> list[Socket]:
@@ -381,50 +283,6 @@ def parse_sockets(lines: list[str]) -> list[Socket]:
             if len(words) > index + 3:
                 sockets.append(Socket(words[index + 3], tuple(int(pid) for pid in PIDS.findall(raw))))
     return sockets
-
-
-def parse_units(lines: list[str]) -> list[Unit]:
-    """The units of the `file:line:content` lines: unit files, then drop-ins (<unit>.d/*.conf)."""
-    units: dict[tuple[str, str], Unit] = {}
-    parsed, _ = webconfig.config_lines(lines)
-    for file, file_lines in itertools.groupby(parsed, key=lambda line: line.file):
-        directory, name = posixpath.split(file)
-        dropin = directory.endswith(".service.d")
-        unit_name = posixpath.basename(directory)[:-len(".d")] if dropin else name
-        unit_dir = posixpath.dirname(directory) if dropin else directory
-        scope = "user" if "/systemd/user" in unit_dir else "system"
-        key = (unit_dir if scope == "user" else "", unit_name)
-        unit = units.setdefault(key, Unit(unit_name, scope))
-        unit.files.append(file)
-        section = ""
-        for line in joined(list(file_lines)):
-            text = line.text.strip()
-            header = webconfig.HEADER.match(text)
-            if header:
-                section = header.group(1).strip()
-                continue
-            name_part, separator, value = text.partition("=")
-            if separator and name_part.strip():
-                unit.directives.append((section, name_part.strip(), value.strip()))
-                unit.sources[name_part.strip()] = line.source
-    return list(units.values())
-
-
-def joined(lines: list[Line]) -> list[Line]:
-    """systemd lines with their `\\` continuations joined."""
-    out: list[Line] = []
-    carry: Line | None = None
-    for line in lines:
-        if carry is not None:
-            line = Line(carry.file, carry.number, carry.text[:-1].rstrip() + " " + line.text.strip())
-            carry = None
-        if line.text.rstrip().endswith("\\"):
-            carry = Line(line.file, line.number, line.text.rstrip())
-            continue
-        out.append(line)
-    if carry is not None:
-        out.append(Line(carry.file, carry.number, carry.text[:-1]))
-    return out
 
 
 GLOBAL_LINE = re.compile(r'^(?P<file>/.+/package\.json):\s*"version"\s*:\s*"(?P<version>[^"]*)"')
@@ -512,8 +370,8 @@ def app_roots(found: Discovery, configuration: Configuration | None) -> list[str
     roots += [process.cwd for process in found.processes.values() if process.cwd and process.is_node()
               and process.cwd != "/"]
     if configuration:
-        roots += [root for site in configuration.sites if webconfig.passenger_app(site)
-                  for root in [webconfig.passenger_root(site)] if root]
+        roots += [root for site in configuration.sites if passenger.enabled(site.passenger)
+                  for root in [passenger.root(site.passenger, site.docroot)] if root]
     return list(dict.fromkeys(root for root in roots if "\n" not in root))
 
 
@@ -534,7 +392,7 @@ def later_roots(found: Discovery, configuration: Configuration | None, files: di
     if configuration:
         for site in configuration.sites:
             settings, _ = passenger_settings(site, files)
-            root = passenger_root_of(site, settings) if passenger_on(settings) else None
+            root = passenger.root(settings, site.docroot) if passenger.enabled(settings) else None
             if root:
                 roots.append(root)
     return list(dict.fromkeys(posixpath.normpath(root) for root in roots if "\n" not in root))
@@ -548,46 +406,11 @@ def read_dumps(found: Discovery, files: dict[Wanted, File]) -> None:
             home.note = read.note if read and read.note else "no readable dump.pm2: its applications are not known"
             continue
         home.dump, home.dump_time = read.path, read.mtime
-        entries = json_list(read.body)
+        entries = pm2.json_list(read.body)
         if entries is None:
             home.note = f"{read.path} could not be read as JSON"
             continue
-        home.apps = [pm2_app(home.path, entry) for entry in entries if isinstance(entry, dict)]
-
-
-def json_list(body: str) -> list[Any] | None:
-    """The JSON array of a document, after the lines of text a command may print before it."""
-    found = json_document(body)
-    return found[1] if found is not None and isinstance(found[1], list) else None
-
-
-def text_of(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, list):
-        return " ".join(str(item) for item in value)
-    return str(value)
-
-
-def pm2_app(home: str, entry: dict[str, Any]) -> Pm2App:
-    """An entry of dump.pm2 (the pm2_env of a process) or of `pm2 jlist` (pid, monit and pm2_env)."""
-    live = isinstance(entry.get("pm2_env"), dict)
-    env: dict[str, Any] = entry["pm2_env"] if live else entry
-    variables = env.get("env") if isinstance(env.get("env"), dict) else {}
-    monit = entry.get("monit") if isinstance(entry.get("monit"), dict) else {}
-    pid = entry.get("pid") if isinstance(entry.get("pid"), int) and entry.get("pid") else None
-    return Pm2App(
-        home=home, name=text_of(env.get("name") or entry.get("name")) or "(no name)",
-        pm_id=env.get("pm_id", entry.get("pm_id")), mode=text_of(env.get("exec_mode")).replace("_mode", ""),
-        instances=env.get("instances"), script=text_of(env.get("pm_exec_path")), cwd=text_of(env.get("pm_cwd")),
-        interpreter=text_of(env.get("exec_interpreter")), node_version=text_of(env.get("node_version")),
-        args=text_of(env.get("args")), out_log=text_of(env.get("pm_out_log_path")),
-        err_log=text_of(env.get("pm_err_log_path")), status=text_of(env.get("status")),
-        restarts=env.get("restart_time"), unstable=env.get("unstable_restarts"),
-        since=env.get("pm_uptime") if isinstance(env.get("pm_uptime"), int) else None,
-        environment={str(name): text_of(value) for name, value in variables.items()},
-        live=live, pid=pid, memory=monit.get("memory") if isinstance(monit.get("memory"), int) else None,
-        cpu=monit.get("cpu"))
+        home.apps = [pm2.pm2_app(home.path, entry) for entry in entries if isinstance(entry, dict)]
 
 
 def package_summary(body: str) -> str:
@@ -616,57 +439,7 @@ def package_summary(body: str) -> str:
     return "; ".join(parts)
 
 
-def passenger_lines(body: str) -> dict[str, str]:
-    """The Passenger lines that CloudLinux and cPanel write in a docroot's .htaccess, as `grep -n` printed them."""
-    found: dict[str, str] = {}
-    for raw in body.splitlines():
-        match = webconfig.GREP_LINE.match(raw)
-        words = webconfig.apache_words(match.group(2).strip()) if match else []
-        if len(words) >= 2 and words[0].lower() in webconfig.APACHE_PASSENGER:
-            found[webconfig.APACHE_PASSENGER[words[0].lower()]] = words[1]
-    return found
-
-
 # -- logs these applications declare ------------------------------------------------------------------------------
-
-OUTPUT_FILE = re.compile(r"^(?:append|file|truncate):(/.+)$")
-
-
-def standard_streams(unit: Unit) -> tuple[str, str]:
-    """Where a unit sends its standard output and its standard error, as systemd writes it. With systemd's defaults,
-    an unset or empty StandardOutput= is the journal, and an unset, empty or `inherit` StandardError= goes where
-    standard output goes."""
-    output = unit.last("StandardOutput") or "journal"
-    error = unit.last("StandardError") or "inherit"
-    return output, output if error == "inherit" else error
-
-
-def unit_logs(unit: Unit) -> list[tuple[str, str, str]]:
-    """(path, what writes it, file:line) of the files a unit sends its output to: one entry when standard error goes
-    to the file of standard output."""
-    output, error = standard_streams(unit)
-    logs: list[tuple[str, str, str]] = []
-    written = OUTPUT_FILE.match(output)
-    if written:
-        label = "standard output and standard error" if error == output else "standard output"
-        logs.append((written.group(1), f"{label} of systemd unit {unit.name}",
-                     unit.sources.get("StandardOutput", unit.files[0])))
-    written = OUTPUT_FILE.match(error)
-    if written and error != output:
-        logs.append((written.group(1), f"standard error of systemd unit {unit.name}",
-                     unit.sources.get("StandardError", unit.files[0])))
-    return logs
-
-
-def logs_to_journal(unit: Unit) -> bool:
-    """Standard output or standard error of the unit is not sent to a file: by default, it goes to the journal."""
-    return not all(OUTPUT_FILE.match(stream) for stream in standard_streams(unit))
-
-
-def journal_name(unit: str) -> str:
-    """The name to give `journal` for a unit: its own, or for a template the form of its instances."""
-    return f"{unit[:-len('@.service')]}@<instance>.service" if unit.endswith("@.service") else unit
-
 
 def declared_logs(found: Discovery) -> list[DeclaredLog]:
     """The log files the Node.js applications declare: the files of the units' StandardOutput and StandardError, the
@@ -674,7 +447,7 @@ def declared_logs(found: Discovery) -> list[DeclaredLog]:
     PM2 apps (dump.pm2, read before with read_dumps)."""
     logs: list[DeclaredLog] = []
     for unit in found.node_units():
-        for path, owner, source in unit_logs(unit):
+        for path, owner, source in systemd.unit_logs(unit):
             logs.append(webconfig.declared_log(path, unit.files[0], source, "errors", owner))
     for home in found.pm2_homes.values():
         if home.daemon or home.dump:
@@ -728,7 +501,7 @@ def systemd_app(found: Discovery, unit: Unit, claimed: set[int]) -> App:
               root=(unit.last("WorkingDirectory") or "").lstrip("-") or None, command=command)
     if unit.scope == "user":
         app.details.append("a user unit: `systemctl --user` of its owner starts it")
-    words = command_words(command)
+    words = systemd.command_words(command)
     program = words[0] if words else ""
     if posixpath.basename(program) in NODE_BINARIES and program.startswith("/"):
         version = version_of(program, found.runtimes)
@@ -753,11 +526,11 @@ def systemd_app(found: Discovery, unit: Unit, claimed: set[int]) -> App:
     if port.isdigit():
         app.keys.append((f"tcp:local:{port}", f"PORT={port} in its environment"))
     app.logs = [f"{path} ({owner}, {source}): read_config_or_log, log_summary"
-                for path, owner, source in unit_logs(unit)]
-    if logs_to_journal(unit):
+                for path, owner, source in systemd.unit_logs(unit)]
+    if systemd.logs_to_journal(unit):
         running = sorted({process.unit for process in app.processes if process.unit and process.unit != unit.name})
         app.logs.append("journal: call journal " + ", ".join(f'unit="{name}"' for name in running or
-                                                             [journal_name(unit.name)]))
+                                                             [systemd.journal_name(unit.name)]))
     return app
 
 
@@ -826,9 +599,9 @@ def passenger_apps(found: Discovery, configuration: Configuration, files: dict[W
     apps: list[App] = []
     for site in configuration.sites:
         settings, source = passenger_settings(site, files)
-        if not passenger_on(settings):
+        if not passenger.enabled(settings):
             continue
-        root = passenger_root_of(site, settings)
+        root = passenger.root(settings, site.docroot)
         app_type = settings.get("app_type", "")
         if app_type and app_type != "node" and not settings.get("nodejs"):
             continue
@@ -858,19 +631,11 @@ def passenger_settings(site: Site, files: dict[Wanted, File]) -> tuple[dict[str,
     source = site.passenger_source
     read = files.get(Wanted("docroot", site.docroot or "", ".htaccess"))
     if site.server == "apache" and read and read.body:
-        in_file = passenger_lines(read.body)
+        in_file = webconfig.htaccess_passenger(read.body)
         if in_file:
             settings.update(in_file)
             source = read.path + (f" and {source}" if source else "")
     return settings, source
-
-
-def passenger_on(settings: dict[str, str]) -> bool:
-    return bool(settings) and settings.get("enabled", "on").lower() != "off"
-
-
-def passenger_root_of(site: Site, settings: dict[str, str]) -> str | None:
-    return webconfig.passenger_root(Site(site.server, site.source, docroot=site.docroot, passenger=settings))
 
 
 def runs_a_command_line(process: Process) -> bool:
@@ -1045,7 +810,7 @@ def describe_pm2_status(homes: dict[str, str | list[Any]]) -> str:
         if isinstance(answer, str):
             out += [f"  {answer}", ""]
             continue
-        apps = [pm2_app(home, entry) for entry in answer if isinstance(entry, dict)]
+        apps = [pm2.pm2_app(home, entry) for entry in answer if isinstance(entry, dict)]
         if not apps:
             out += ["  no application", ""]
             continue

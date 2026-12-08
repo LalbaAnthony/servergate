@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Iterable, Iterator
 
+from servergate import passenger
 from servergate.output import TRUNCATED_PREFIX
 
 SECTION = "@@ "            # a line `@@ <name>` opens a section of the configuration output
@@ -400,7 +401,7 @@ def nginx_site(server: Statement, upstreams: dict[str, list[str]]) -> Site:
             if name == "proxy_pass":
                 servers = tuple(upstreams.get(upstream_name(args[0]) or "", []))
                 site.backends.append(Backend(args[0], statement.line.source, where, servers))
-        elif name.startswith("passenger_") and name[len("passenger_"):] in PASSENGER_KEYS:
+        elif name.startswith("passenger_") and name[len("passenger_"):] in passenger.PASSENGER_KEYS:
             site.passenger[name[len("passenger_"):]] = args[0]
             site.passenger_source = site.passenger_source or statement.line.source
         elif name == "fastcgi_param" and args[0].upper() in ("PHP_VALUE", "PHP_ADMIN_VALUE") and len(args) > 1:
@@ -435,11 +436,6 @@ def nginx_server_logs(statements: list[Statement]) -> list[DeclaredLog]:
             logs.append(declared_log(statement.args[0], statement.line.file, statement.line.source, "errors",
                                      "log file of Passenger in nginx: the output of its applications"))
     return logs
-
-
-# Passenger, the application server Plesk and cPanel use for Node.js: nginx passenger_<key>, Apache Passenger<Key>.
-PASSENGER_KEYS = ("enabled", "app_root", "app_type", "startup_file", "nodejs", "app_env", "user", "base_uri")
-APACHE_PASSENGER = {"passenger" + key.replace("_", ""): key for key in PASSENGER_KEYS}
 
 
 def upstream_name(target: str) -> str | None:
@@ -581,8 +577,8 @@ def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site],
                                             "PassengerLogFile of Apache: the output of its applications"))
         elif site is None:
             continue
-        elif directive in APACHE_PASSENGER and args:
-            site.passenger[APACHE_PASSENGER[directive]] = args[0]
+        elif directive in passenger.APACHE_PASSENGER and args:
+            site.passenger[passenger.APACHE_PASSENGER[directive]] = args[0]
             site.passenger_source = site.passenger_source or line.source
         elif directive == "servername" and args:
             site.names.insert(0, server_name(args[0]))
@@ -823,7 +819,7 @@ def describe_sites(configuration: Configuration) -> str:
         out += [f"  php: {handler.describe()}" for handler in site.handlers] or ["  php: none declared in these lines"]
         out += [f"  php setting: {source}: {written}"
                 for source, written in dict.fromkeys((setting.source, setting.written) for setting in site.php)]
-        if passenger_app(site):
+        if passenger.enabled(site.passenger):
             out.append(f"  passenger: {describe_passenger(site)}")
         out += [f"  proxy: {proxy}" for proxy in site.proxies]
         out += [f"  redirect: {redirect}" for redirect in site.redirects]
@@ -841,23 +837,8 @@ def describe_sites(configuration: Configuration) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
-def passenger_app(site: Site) -> bool:
-    """Passenger runs an application for this site: a Passenger line, and Passenger not turned off."""
-    return bool(site.passenger) and site.passenger.get("enabled", "on").lower() != "off"
-
-
-def passenger_root(site: Site) -> str | None:
-    """The application root Passenger runs for `site`: its app root, else the parent of the docroot."""
-    root = site.passenger.get("app_root")
-    if root:
-        return posixpath.normpath(root) if root.startswith("/") and "$" not in root else None
-    if site.docroot and site.docroot.startswith("/") and "$" not in site.docroot:
-        return posixpath.dirname(posixpath.normpath(site.docroot))
-    return None
-
-
 def describe_passenger(site: Site) -> str:
-    root = passenger_root(site)
+    root = passenger.root(site.passenger, site.docroot)
     parts = [f"app root {root}" + ("" if site.passenger.get("app_root") else " (the parent of the docroot)")
              if root else "app root not read"]
     for key, label in (("app_type", "type"), ("startup_file", "startup file"), ("nodejs", "node"),
@@ -941,6 +922,18 @@ def per_directory_layer(name: str, path: str, text: str) -> tuple[Layer, list[st
             if setting:
                 settings.append(setting)
     return Layer(path, tuple(settings)), notes
+
+
+def htaccess_passenger(text: str) -> dict[str, str]:
+    """The Passenger settings of the Passenger lines that CloudLinux and cPanel write in a docroot's .htaccess, as
+    `grep -n` printed them."""
+    found: dict[str, str] = {}
+    for raw in text.splitlines():
+        match = GREP_LINE.match(raw)
+        words = apache_words(match.group(2).strip()) if match else []
+        if len(words) >= 2 and words[0].lower() in passenger.APACHE_PASSENGER:
+            found[passenger.APACHE_PASSENGER[words[0].lower()]] = words[1]
+    return found
 
 
 def effective(layers: Iterable[Layer], name: str) -> list[tuple[Setting, str]]:

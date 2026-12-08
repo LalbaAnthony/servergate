@@ -39,7 +39,10 @@ Developer machine                                                 Server
 | `ssh.py`                | The single place a remote command runs: `SSH.text()` for tool output, `SSH.read()` for an output the tool parses, `SSH.resolve()` and `SSH.resolve_all()` for paths; audit log |
 | `output.py`             | `Refused`, `NotFound`, `exit N` and `Failed`; secret redaction (JSON documents as JSON), clipping, the local `grep` filter      |
 | `webconfig.py`          | Parses nginx, Apache, PHP ini and PHP-FPM lines into sites, pools, proxy backends, Passenger apps, declared logs and the order of PHP settings; never connects |
-| `nodeconfig.py`         | Parses processes, sockets, systemd units, Node.js installations, PM2 dumps and lists, `package.json`; joins them into applications and to the sites of `webconfig.py`; never connects |
+| `nodeconfig.py`         | Parses processes, sockets, Node.js installations, PM2 homes and dumps, `package.json`; joins them into applications and to the sites of `webconfig.py`; never connects |
+| `systemd.py`            | systemd unit files with their drop-ins, where a unit's standard output and error go, the unit of a cgroup; never connects |
+| `pm2.py`                | The entries of `dump.pm2` and `pm2 jlist`; never connects                                                             |
+| `passenger.py`          | Passenger's setting keys, whether settings run an application and from which root                                     |
 | `logparse.py`           | Reads log lines locally: the time of each format (JSON lines of Node.js included), error signatures, access log fields; never connects |
 | `tools/registry.py`     | `@tool`, `Context`, the registry that the server, `doctor` and the tests read                                         |
 | `tools/<family>.py`     | One module per family of tools (`hosts`, `system`, `php`, `web_server`, `sites`, `node`, `files`, `logs`, `wordpress`) with its `Script`s |

@@ -13,7 +13,7 @@ from __future__ import annotations
 import posixpath
 from dataclasses import dataclass
 
-from servergate import nodeconfig, policy, webconfig
+from servergate import nodeconfig, policy, systemd, webconfig
 from servergate.nodeconfig import File, Wanted
 from servergate.output import Failed, Refused
 from servergate.script import Script
@@ -180,7 +180,7 @@ def node_log_sources(ctx: Context, host: str) -> NodeLogs:
     if found.pm2_homes:
         files = fetch(ctx, host, nodeconfig.wanted_dumps(found), {"pm2": set(found.pm2_homes)})
         nodeconfig.read_dumps(found, files)
-    journal = [nodeconfig.journal_name(unit.name) for unit in found.node_units() if nodeconfig.logs_to_journal(unit)]
+    journal = [systemd.journal_name(unit.name) for unit in found.node_units() if systemd.logs_to_journal(unit)]
     return NodeLogs(nodeconfig.declared_logs(found), journal)
 
 

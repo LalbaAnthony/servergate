@@ -3,7 +3,7 @@ import pytest
 
 from conftest import NODE_CONFIGURATION
 
-from servergate import webconfig
+from servergate import passenger, webconfig
 
 
 def acme(site_configuration):
@@ -304,12 +304,20 @@ def test_passenger_lines_of_nginx_make_an_application():
     site, = configuration.find("panel.acme.example")
     assert site.passenger == {"enabled": "on", "app_type": "node", "startup_file": "app.js",
                               "nodejs": "/opt/plesk/node/20/bin/node"}
-    assert webconfig.passenger_app(site) and webconfig.passenger_root(site) == "/var/www/vhosts/acme.example"
+    assert passenger.enabled(site.passenger)
+    assert passenger.root(site.passenger, site.docroot) == "/var/www/vhosts/acme.example"
     assert ("  passenger: app root /var/www/vhosts/acme.example (the parent of the docroot), type node, startup file "
             "app.js, node /opt/plesk/node/20/bin/node (/etc/nginx/sites-enabled/plesk:4); node_apps describes it"
             ) in webconfig.describe_sites(configuration)
     site.passenger["enabled"] = "off"
-    assert not webconfig.passenger_app(site)
+    assert not passenger.enabled(site.passenger) and "passenger:" not in webconfig.describe_sites(configuration)
+
+
+def test_passenger_lines_of_a_htaccess():
+    lines = ('2:PassengerAppRoot "/home/acme/nodeapp"\n5:PassengerAppType node\n'
+             "7:passengernodejs /opt/alt/alt-nodejs20/root/usr/bin/node\n9:RewriteEngine On\n")
+    assert webconfig.htaccess_passenger(lines) == {"app_root": "/home/acme/nodeapp", "app_type": "node",
+                                                   "nodejs": "/opt/alt/alt-nodejs20/root/usr/bin/node"}
 
 
 def test_passenger_lines_of_apache_and_its_log_file():
@@ -325,7 +333,7 @@ def test_passenger_lines_of_apache_and_its_log_file():
     configuration = webconfig.parse(text)
     site, = configuration.sites
     assert site.passenger == {"app_root": "/srv/app/current", "startup_file": "dist/main.js"}
-    assert webconfig.passenger_root(site) == "/srv/app/current"
+    assert passenger.root(site.passenger, site.docroot) == "/srv/app/current"
     assert [handler.target for handler in site.handlers] == ["unix:/run/php/www.sock|fcgi://localhost/"]
     assert [backend.target for backend in site.backends] == ["unix:/run/app.sock|http://localhost/"]
     assert [(log.path, log.owner) for log in webconfig.declared_logs(configuration) if "passenger" in log.path] == [

@@ -1,9 +1,9 @@
-"""nodeconfig.py without a host: processes, sockets, units, installations, PM2 dumps and lists, application files,
-and the joins of node_apps."""
+"""nodeconfig.py without a host: processes, sockets, installations, PM2 homes and dumps, application files, and the
+joins of node_apps. The units are in test_systemd.py, the PM2 entries in test_pm2.py."""
 import json
 
 import pytest
-from conftest import NODE_CONFIGURATION, NODE_DISCOVERY, NODE_FILES
+from conftest import NODE_CONFIGURATION, NODE_DISCOVERY, NODE_FILES, WORKER_LOG, worker_unit
 
 from servergate import nodeconfig, webconfig
 from servergate.nodeconfig import File, Wanted
@@ -62,38 +62,6 @@ def test_netstat_is_read_when_ss_is_missing():
     assert sockets == [nodeconfig.Socket("127.0.0.1:3000", (812,)), nodeconfig.Socket(":::4000", ())]
 
 
-@pytest.mark.parametrize("path, unit", [
-    ("/system.slice/acme-api.service", "acme-api.service"),
-    ("/user.slice/user-1000.slice/user@1000.service/app.slice/acme-jobs@nightly.service", "acme-jobs@nightly.service"),
-    ("/user.slice/user-1000.slice/session-3.scope", "session-3.scope"),
-    ("/system.slice/docker-0123abcd.scope", "docker-0123abcd.scope"), ("/", None), ("/init.scope", "init.scope"),
-])
-def test_cgroup_unit(path, unit):
-    assert nodeconfig.cgroup_unit(path) == unit
-
-
-def test_units_take_their_drop_ins_and_continuations():
-    units = {unit.name: unit for unit in discovery().units}
-    api = units["acme-api.service"]
-    assert api.files == ["/etc/systemd/system/acme-api.service", "/etc/systemd/system/acme-api.service.d/override.conf"]
-    assert api.command == "/home/deploy/.nvm/versions/node/v20.11.1/bin/node server.js"
-    assert api.environment() == {"NODE_ENV": "production", "PORT": "3000", "DB_PASSWORD": "hunter2",
-                                 "LOG_LEVEL": "info"}
-    assert api.sources["Environment"] == "/etc/systemd/system/acme-api.service.d/override.conf:2"
-    assert api.scope == "system" and not api.is_pm2_daemon()
-    assert units["pm2-deploy.service"].is_pm2_daemon()
-    jobs = units["acme-jobs@.service"]
-    assert jobs.scope == "user" and jobs.instance_of("acme-jobs@nightly.service") and not jobs.instance_of(None)
-
-
-def test_an_empty_value_resets_a_list_as_systemd_does():
-    lines = ["/etc/systemd/system/a.service:1:[Service]", "/etc/systemd/system/a.service:2:ExecStart=/usr/bin/true",
-             "/etc/systemd/system/a.service.d/x.conf:1:[Service]", "/etc/systemd/system/a.service.d/x.conf:2:ExecStart=",
-             "/etc/systemd/system/a.service.d/x.conf:3:ExecStart=/usr/bin/node /srv/a/main.js"]
-    unit, = nodeconfig.parse_units(lines)
-    assert unit.values("ExecStart") == ["/usr/bin/node /srv/a/main.js"]
-
-
 @pytest.mark.parametrize("command, node", [
     ("/usr/bin/node /srv/app/server.js", True), ("-/usr/bin/env NODE_ENV=production node server.js", True),
     ("/usr/bin/npm run start", True), ("/home/deploy/.nvm/versions/node/v20.11.1/bin/pm2-runtime app.json", True),
@@ -150,18 +118,6 @@ def test_a_dump_gives_its_apps_and_a_missing_or_broken_one_says_why():
     assert found.pm2_homes["/home/deploy/.pm2"].note == "no readable dump.pm2: its applications are not known"
 
 
-def test_a_jlist_entry_is_live():
-    entry = {"pid": 901, "name": "acme-web", "pm_id": 0, "monit": {"memory": 125829120, "cpu": 1.5},
-             "pm2_env": {"name": "acme-web", "status": "online", "exec_mode": "cluster_mode", "instances": 2,
-                         "pm_uptime": 1764900000000, "restart_time": 1, "env": {"PORT": "3001"}}}
-    app = nodeconfig.pm2_app("/home/deploy/.pm2", entry)
-    assert (app.live, app.pid, app.memory, app.cpu, app.mode, app.instances, app.since) == (
-        True, 901, 125829120, 1.5, "cluster", 2, 1764900000000)
-    assert nodeconfig.json_list("In-memory PM2 is out-of-date, do:\n>>>> $ pm2 update\n[]\n") == []
-    assert nodeconfig.json_list("[PM2] Spawning PM2 daemon\n") is None
-    assert nodeconfig.json_list('{"not": "a list"}') is None
-
-
 def test_environment_values_only_for_the_shown_names():
     shown = nodeconfig.shown_environment({"NODE_ENV": "production", "API_TOKEN": "x", "PORT": "3000",
                                           "PATH": "/usr/bin", "pm_id": "0", "SSH_CLIENT": "203.0.113.9"},
@@ -190,12 +146,6 @@ def test_package_json_summary():
     assert nodeconfig.package_summary(many).endswith("dep29 1, and 2 more")
     assert nodeconfig.package_summary("{") == "not valid JSON (or longer than the read limit)"
     assert nodeconfig.package_summary("[]") == "not a JSON object"
-
-
-def test_passenger_lines_of_a_htaccess():
-    assert nodeconfig.passenger_lines('2:PassengerAppRoot "/home/acme/nodeapp"\n5:PassengerAppType node\n'
-                                      "7:passengernodejs /opt/alt/alt-nodejs20/root/usr/bin/node\n") == {
-        "app_root": "/home/acme/nodeapp", "app_type": "node", "nodejs": "/opt/alt/alt-nodejs20/root/usr/bin/node"}
 
 
 def test_the_files_wanted_first_then_those_the_first_read_declares():
@@ -227,40 +177,12 @@ def test_logs_the_units_and_the_pm2_apps_declare():
          "/home/deploy/.pm2/dump.pm2")]
 
 
-def worker_unit(*lines: str) -> nodeconfig.Unit:
-    """The system unit acme-worker.service, which starts node, with `lines` in its [Service] section from line 3."""
-    file = "/etc/systemd/system/acme-worker.service"
-    raws = [f"{file}:1:[Service]", f"{file}:2:ExecStart=/usr/bin/node worker.js"]
-    return nodeconfig.parse_units(raws + [f"{file}:{number}:{line}" for number, line in enumerate(lines, 3)])[0]
-
-
-WORKER_LOG = "append:/var/log/acme/worker.log"
-BOTH = ("/var/log/acme/worker.log", "standard output and standard error", 3)
-
-
-@pytest.mark.parametrize("lines, logs, journal", [
-    ([], [], True),
-    ([f"StandardOutput={WORKER_LOG}"], [BOTH], False),
-    ([f"StandardOutput={WORKER_LOG}", "StandardError="], [BOTH], False),
-    ([f"StandardOutput={WORKER_LOG}", "StandardError=inherit"], [BOTH], False),
-    ([f"StandardOutput={WORKER_LOG}", f"StandardError={WORKER_LOG}"], [BOTH], False),
-    ([f"StandardOutput={WORKER_LOG}", "StandardError=journal"],
-     [("/var/log/acme/worker.log", "standard output", 3)], True),
-    (["StandardError=append:/var/log/acme/worker.err.log"],
-     [("/var/log/acme/worker.err.log", "standard error", 3)], True),
-    ([f"StandardOutput={WORKER_LOG}", "StandardError=truncate:/var/log/acme/worker.err.log"],
-     [("/var/log/acme/worker.log", "standard output", 3), ("/var/log/acme/worker.err.log", "standard error", 4)],
-     False),
-    ([f"StandardOutput={WORKER_LOG}", "StandardOutput="], [], True),
+@pytest.mark.parametrize("lines, journal", [
+    ([], True), ([f"StandardOutput={WORKER_LOG}"], False),
+    ([f"StandardOutput={WORKER_LOG}", "StandardError=journal"], True),
 ])
-def test_standard_error_goes_where_standard_output_goes_unless_the_unit_says_otherwise(lines, logs, journal):
-    """systemd's defaults: StandardOutput=journal, StandardError=inherit."""
-    unit = worker_unit(*lines)
-    assert nodeconfig.unit_logs(unit) == [
-        (path, f"{label} of systemd unit acme-worker.service", f"/etc/systemd/system/acme-worker.service:{number}")
-        for path, label, number in logs]
-    assert nodeconfig.logs_to_journal(unit) is journal
-    app_logs = nodeconfig.systemd_app(nodeconfig.Discovery(), unit, set()).logs
+def test_a_systemd_app_names_the_journal_when_its_unit_logs_there(lines, journal):
+    app_logs = nodeconfig.systemd_app(nodeconfig.Discovery(), worker_unit(*lines), set()).logs
     assert any(log.startswith("journal: ") for log in app_logs) is journal
 
 
