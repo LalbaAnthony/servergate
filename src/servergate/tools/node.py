@@ -275,34 +275,49 @@ def journal(ctx: Context, host: str, unit: str, lines: int = 200, since_minutes:
     """The systemd journal of a Node.js service, as node_apps names it (unit="acme-api.service"): its last `lines`
     lines (1 to 2000), or those of the last `since_minutes` minutes (up to 10080). `grep` keeps the lines that
     contain it, case-insensitive, among the last 20000. Only the services that start Node.js are readable, and
-    only if the login user may read the journal (groups adm or systemd-journal)."""
+    only if the login user may read the journal (groups adm or systemd-journal). A name that is both a system and a
+    user service gets the journal of each, one after the other."""
     text = ctx.ssh.text(host, NODE_UNITS.render(), limit=PARSE_LIMIT)
     if text.startswith("exit "):
         return clip(text)
-    units = {found.name: found for found in nodeconfig.parse_units(nodeconfig.section_lines(text).get("units", []))
-             if nodeconfig.runs_node(found.command or "")}
-    policy.check_journal_unit(units, unit)
-    scope = (units.get(unit) or units[policy.unit_template(unit)]).scope
+    scopes: dict[str, set[str]] = {}
+    for found in nodeconfig.parse_units(nodeconfig.section_lines(text).get("units", [])):
+        if nodeconfig.runs_node(found.command or ""):
+            scopes.setdefault(found.name, set()).add(found.scope)
+    policy.check_journal_unit(scopes, unit)
+    wanted = scopes.get(unit, set()) | scopes.get(policy.unit_template(unit), set())
     shown = bounded(lines, 1, MAX_LINES)
     minutes = bounded(since_minutes, 0, MAX_SINCE_MINUTES)
+    sections = [(scope, *journal_section(ctx, host, unit, scope, shown, minutes, grep))
+                for scope in ("system", "user") if scope in wanted]
+    if len(sections) == 1 or not any(read for _, read, _ in sections):
+        return clip(sections[0][2])
+    parts = [section if read else f"journal of {unit} ({scope} unit) not read:\n{section.rstrip()}\n"
+             for scope, read, section in sections]
+    return clip(f"{unit} is both a system and a user service: the journal of each follows\n\n" + "\n".join(parts))
+
+
+def journal_section(ctx: Context, host: str, unit: str, scope: str, shown: int, minutes: int,
+                    grep: str) -> tuple[bool, str]:
+    """(True, the journal of `unit` in `scope` with its header), or (False, the reply of the read that failed)."""
     values: dict[str, str | int] = {"unit": unit, "lines": SCAN_LINES if grep else shown}
     if minutes:
         values["minutes"] = minutes
     out = ctx.ssh.text(host, JOURNAL[(scope, bool(minutes))].render(**values), limit=PARSE_LIMIT)
     clock, rest = logparse.read_clock(out)
     if clock is None:
-        return clip(out)
+        return False, out
     header = [f"journal of {unit} ({scope} unit), server time {clock.show(clock.now)} (UTC{clock.offset()})"
               + (f", the last {minutes} minutes" if minutes else "")]
     body = rest.splitlines()
     if grep:
         kept = [body[index] for index in logparse.matching(body, grep, 0)]
         if not kept:
-            return clip("\n".join(header + [f"no line of the last {len(body)} lines contains {grep!r}"]) + "\n")
+            return True, "\n".join(header + [f"no line of the last {len(body)} lines contains {grep!r}"]) + "\n"
         if len(kept) > shown:
             header.append(f"the newest {shown} of {len(kept)} lines that contain {grep!r}")
         body = kept[-shown:]
-    return clip("\n".join(header + [""] + body) + "\n")
+    return True, "\n".join(header + [""] + body) + "\n"
 
 
 def pm2_enabled(config: Config) -> bool:

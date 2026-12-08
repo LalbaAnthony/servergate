@@ -646,6 +646,36 @@ def test_journal_failures_are_returned(tools, host):
     assert tools.journal("acme-prod", "acme-api.service") == "exit 1\ndate: not found"
 
 
+# A system service and a user service of the login user with the same name.
+TWIN_UNITS = ("@@ units\n"
+              "/etc/systemd/system/acme-api.service:1:[Service]\n"
+              "/etc/systemd/system/acme-api.service:2:ExecStart=/usr/bin/node server.js\n"
+              "/home/deploy/.config/systemd/user/acme-api.service:1:[Service]\n"
+              "/home/deploy/.config/systemd/user/acme-api.service:2:ExecStart=/usr/bin/node server.js --dev\n")
+
+
+def test_journal_of_a_name_that_is_both_a_system_and_a_user_service(tools, host):
+    host.scripts[NODE_UNITS.render().text] = (0, TWIN_UNITS)
+    system = JOURNAL[("system", False)].render(unit="acme-api.service", lines=20_000).text
+    user = JOURNAL[("user", False)].render(unit="acme-api.service", lines=20_000).text
+    host.scripts[system] = (0, f"{SERVER_CLOCK}\n{JOURNAL_LINES}")
+    host.scripts[user] = (0, f"{SERVER_CLOCK}\n2026-12-05T09:59:50+0100 web1 node[1300]: Error: dev server crashed\n")
+    out = tools.journal("acme-prod", "acme-api.service", lines=1, grep="error")
+    assert host.calls == [NODE_UNITS.render().text, system, user]
+    assert out == ("acme-api.service is both a system and a user service: the journal of each follows\n\n"
+                   "journal of acme-api.service (system unit), server time 2026-12-05 10:00:00 (UTC+0100)\n"
+                   "the newest 1 of 2 lines that contain 'error'\n\n"
+                   "2026-12-05T09:59:30+0100 web1 node[812]: Error: connect ECONNREFUSED 127.0.0.1:5432\n\n"
+                   "journal of acme-api.service (user unit), server time 2026-12-05 10:00:00 (UTC+0100)\n\n"
+                   "2026-12-05T09:59:50+0100 web1 node[1300]: Error: dev server crashed\n")
+    host.scripts[user] = (1, "Failed to connect to the user bus")
+    assert tools.journal("acme-prod", "acme-api.service", lines=1, grep="error").endswith(
+        "journal of acme-api.service (user unit) not read:\nexit 1\nFailed to connect to the user bus\n")
+    host.scripts[system] = (255, "ssh: connect to host 203.0.113.10 port 22: timed out")
+    assert tools.journal("acme-prod", "acme-api.service", lines=1, grep="error") == (
+        "exit 255\nssh: connect to host 203.0.113.10 port 22: timed out")
+
+
 PM2_MARKER = "@@0123456789abcdef"
 
 
