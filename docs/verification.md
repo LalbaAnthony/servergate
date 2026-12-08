@@ -116,6 +116,19 @@ Observations:
 
 Not run: a Node.js application in a systemd unit or a PM2 dump the login user can read, Passenger, `pm2 jlist` against a daemon of the login user, `log_summary` on a Node.js log, the journal of a unit the login user may read.
 
+### Fixes from the review of the Node.js code, 8 December 2026
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv run pytest`, `mcp` 2.3.0                                                                          | 585 passed, 8 skipped (the POSIX `sh` tests, skipped on Windows by design)                          |
+| `uv run --with "mcp>=1.30,<2" pytest`                                                                 | `mcp` 1.30.0: 585 passed, 8 skipped                                                                 |
+| `uvx ruff check --select F,E9 src tests`, `uv lock --check`                                           | No finding; lock up to date                                                                         |
+| `test_every_script_parses_under_sh`: `sh -n` of every rendered `Script` constant, Git Bash `sh`       | 47 scripts parsed, none run; no script text changed                                                 |
+| `read_config_or_log` with `from_line=2`, fake host, a file whose second line starts with `exit 0`     | Before the fix: the lines returned unnumbered, read as a failed command. After: numbered            |
+| `read_config_or_log` with `from_line=10**40`, fake host                                               | Before the fix: `tail -n +` and the 41 digits sent to the host. After: `tail -n +1000000000`        |
+
+Not run: any host; `journal` on a name that is both a system and a user service of a real systemd; `node_apps` and `logs` on a real unit with `StandardOutput=append:` and no `StandardError=`; the eight POSIX `sh` tests (CI only, and no script changed).
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.
