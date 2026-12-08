@@ -18,7 +18,8 @@ from typing import Iterable
 from servergate import policy
 from servergate.config import Config
 from servergate.inventory import Inventory, Runner
-from servergate.output import MAX_OUTPUT, Failed, NotFound, Refused, clip, failure, redact, redact_documents
+from servergate.output import (MAX_OUTPUT, PARSE_LIMIT, Failed, NotFound, Refused, clip, failure, redact,
+                               redact_documents)
 from servergate.script import Rendered, Script
 
 # Admin binaries live in /usr/sbin, which is not on a non-root PATH on Debian. C locale: stable messages.
@@ -35,6 +36,13 @@ def new_marker() -> str:
     return "@@" + secrets.token_hex(8)
 
 
+def filtered(out: str, limit: int, documents: str | None) -> str:
+    """The output of a script that succeeded, redacted and clipped at `limit`. A script that prints several files, each
+    after a line starting with the marker `documents`, has each file redacted on its own, a JSON file as JSON
+    (output.redact_documents)."""
+    return clip(redact_documents(out, documents) if documents else redact(out), limit)
+
+
 class SSH:
     """Runs scripts on the hosts of `inventory` that `config` allows, through `run` (default: subprocess.run)."""
 
@@ -44,24 +52,22 @@ class SSH:
         self._runner = run
 
     def text(self, host: str, script: Rendered, limit: int = MAX_OUTPUT, documents: str | None = None) -> str:
-        """Run a script and return what a tool may hand to the model: redacted, clipped, `exit N` on failure.
-
-        A tool that parses the output and returns a summary passes a larger `limit`, then clips its own reply. A
-        script that prints several files, each after a line starting with the marker `documents`, has each file
-        redacted on its own, a JSON file as JSON (output.redact_documents)."""
+        """Run a script and return what a tool may hand to the model: redacted, clipped, `exit N` on failure. A tool
+        that parses the output reads it with `read` instead."""
         rc, out = self._run(host, script)
-        if rc == 0 and documents:
-            return clip(redact_documents(out, documents), limit)
-        return clip(redact(out if rc == 0 else failure(rc, out)), limit)
+        if rc != 0:
+            return clip(redact(failure(rc, out)), limit)
+        return filtered(out, limit, documents)
 
-    def read(self, host: str, script: Rendered, limit: int = MAX_OUTPUT) -> str:
-        """Run a script whose output the tool parses: redacted and clipped at `limit`, as by `text`. A failure is raised
-        as `Failed`, whose text is the reply `text` would return, never returned: a line the script prints, such as a
-        log line that starts with `exit `, cannot pass for one."""
+    def read(self, host: str, script: Rendered, limit: int = PARSE_LIMIT, documents: str | None = None) -> str:
+        """Run a script whose output the tool parses: redacted, by document with `documents` as by `text`, and clipped
+        at `limit`, beyond the reply limit by default; the tool clips its own reply. A failure is raised as `Failed`,
+        whose text is the reply `text` would return, never returned: a line the script prints, such as a log line that
+        starts with `exit `, cannot pass for one."""
         rc, out = self._run(host, script)
         if rc != 0:
             raise Failed(clip(redact(failure(rc, out))))
-        return clip(redact(out), limit)
+        return filtered(out, limit, documents)
 
     def resolve(self, host: str, path: str) -> str:
         """Where `path` leads on the target, '..' and symbolic links resolved. The output never reaches the agent."""

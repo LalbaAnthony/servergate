@@ -83,6 +83,9 @@ URL_CREDENTIALS = re.compile(r"""(?i)\b([a-z][a-z0-9+.-]{0,31}://)[^\s/?#@:'"]*:
 SECRET_KEY = re.compile(r"(?i)pass(?!port|enger)(?:word|wd)?|secret|token|_key|salt|authorization|credential")
 REDACTED = "[REDACTED]"
 MAX_OUTPUT = 60_000
+# What SSH.read hands to a tool that parses an output instead of returning it: a configuration or a listing may exceed
+# the reply limit. The tool clips its own reply at MAX_OUTPUT.
+PARSE_LIMIT = 2_000_000
 TRUNCATED_PREFIX = "[truncated"
 TRUNCATED = "\n" + TRUNCATED_PREFIX + ": output exceeded {limit} characters; narrow it with `grep` or fewer lines]"
 

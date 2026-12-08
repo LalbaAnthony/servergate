@@ -11,7 +11,7 @@ from __future__ import annotations
 import posixpath
 
 from servergate import policy, webconfig
-from servergate.output import NotFound, clip
+from servergate.output import MAX_OUTPUT, Failed, NotFound, clip
 from servergate.script import Script
 from servergate.tools.active_lines import active_lines
 from servergate.tools.php import PHP_SITE_FILES
@@ -33,9 +33,6 @@ PER_DIRECTORY = {
                         "-- {path}; [ $? -le 1 ]; else echo '" + webconfig.ABSENT + "'; fi"),
 }
 
-# The configuration is parsed here, not shown: it may exceed the reply limit. The reply is clipped as usual.
-PARSE_LIMIT = 2_000_000
-
 
 @tool
 def sites(ctx: Context, host: str) -> str:
@@ -45,10 +42,7 @@ def sites(ctx: Context, host: str) -> str:
     cPanel), proxies, redirects, access and error logs, certificate; then the PHP-FPM pools no site points to, and
     the PHP-FPM logs. Call it after host_overview, before reading a site's logs or settings; node_apps tells which
     Node.js application answers a proxy. Include files are listed, not followed."""
-    text = ctx.ssh.text(host, CONFIGURATION.render(), limit=PARSE_LIMIT)
-    if text.startswith("exit "):
-        return clip(text)
-    configuration = webconfig.parse(text)
+    configuration = webconfig.parse(ctx.ssh.read(host, CONFIGURATION.render()))
     if not configuration.web_server_read:
         raise NotFound("no readable nginx or Apache configuration on this host")
     return clip(webconfig.describe_sites(configuration))
@@ -62,10 +56,7 @@ def php_effective(ctx: Context, host: str, site: str, directive: str = "") -> st
     then the .user.ini (PHP-FPM) or .htaccess (mod_php) at the root of the docroot. With `directive`, an exact
     name such as "memory_limit": every line that sets it and the one that wins. Without: every directive these
     files set, with the value that wins. Prefer it to php_ini, which lists the lines of every PHP version."""
-    text = ctx.ssh.text(host, CONFIGURATION.render(), limit=PARSE_LIMIT)
-    if text.startswith("exit "):
-        return clip(text)
-    configuration = webconfig.parse(text)
+    configuration = webconfig.parse(ctx.ssh.read(host, CONFIGURATION.render()))
     matched = configuration.find(site)
     if not matched:
         raise NotFound(f"no site named {site!r} in the nginx or Apache configuration; call sites for the names")
@@ -116,7 +107,8 @@ def read_per_directory(ctx: Context, host: str, configuration: webconfig.Configu
     except NotFound:
         return webconfig.Layer(f"{posixpath.join(real_docroot, name)}: absent", ()), []
     policy.check_per_directory_file(configuration.docroots(), docroot, real_docroot, name, real)
-    text = ctx.ssh.text(host, PER_DIRECTORY[name].render(path=real))
-    if text.startswith("exit "):
-        return None, [f"{real} could not be read: " + " ".join(text.splitlines()[1:2]).strip()]
+    try:
+        text = ctx.ssh.read(host, PER_DIRECTORY[name].render(path=real), limit=MAX_OUTPUT)
+    except Failed as failure:
+        return None, [f"{real} could not be read: " + " ".join(str(failure).splitlines()[1:2]).strip()]
     return webconfig.per_directory_layer(name, real, text)

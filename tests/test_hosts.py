@@ -7,7 +7,7 @@ import pytest
 
 from servergate import ssh
 from servergate.inventory import HostInfo, Inventory, ssh_config_aliases
-from servergate.output import Failed, clip
+from servergate.output import MAX_OUTPUT, Failed, clip
 from servergate.script import Script
 from servergate.ssh import PREAMBLE
 from servergate.tools.node import READ_FILES
@@ -89,6 +89,17 @@ def test_read_raises_a_failure_and_returns_any_output_as_data(tools, host):
         tools.ssh.read("acme-prod", script.render(path="/var/log/app.log"))
     assert str(raised.value) == tools.ssh.text("acme-prod", script.render(path="/var/log/app.log")) == (
         "exit 2\ncat: Permission denied, token=[REDACTED]")
+
+
+def test_read_keeps_more_than_a_reply_and_redacts_documents_one_by_one(tools, host):
+    script = Script("cat -- {path}")
+    host.scripts["cat -- /var/log/app.log"] = (0, "x" * (MAX_OUTPUT + 10))
+    assert tools.ssh.read("acme-prod", script.render(path="/var/log/app.log")) == "x" * (MAX_OUTPUT + 10)
+    marker = "@@0123456789abcdef"
+    host.files["/srv/a/package.json"] = '{"name": "a", "config": {"args": "--password=\\"x\\""}}'
+    header, body = tools.ssh.read("acme-prod", READ_FILES.render(paths="/srv/a/package.json", marker=marker),
+                                  documents=marker).splitlines()
+    assert header.startswith(marker) and json.loads(body) == {"name": "a", "config": {"args": "--password=[REDACTED]"}}
 
 
 def test_every_call_and_refusal_is_audited(tools, host):

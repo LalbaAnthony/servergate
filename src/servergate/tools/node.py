@@ -17,12 +17,11 @@ from dataclasses import dataclass
 from servergate import logparse, nodeconfig, policy, webconfig
 from servergate.config import Config
 from servergate.nodeconfig import Discovery, File, Wanted
-from servergate.output import NotFound, Refused, clip
+from servergate.output import Failed, NotFound, Refused, clip
 from servergate.script import Script
 from servergate.ssh import new_marker
 from servergate.tools import sites
 from servergate.tools.registry import Context, tool
-from servergate.tools.sites import PARSE_LIMIT
 
 # Braces of shell parameter expansions are doubled: the templates go through str.format (script.py).
 PROCESSES = (
@@ -179,10 +178,10 @@ def fetch(ctx: Context, host: str, wanted: list[Wanted], declared: dict[str, set
     if not accepted:
         return results
     marker = new_marker()
-    text = ctx.ssh.text(host, READ_FILES.render(paths="\n".join(accepted), marker=marker), limit=PARSE_LIMIT,
-                        documents=marker)
-    if text.startswith("exit "):
-        failed = " ".join(text.splitlines()[:2])
+    try:
+        text = ctx.ssh.read(host, READ_FILES.render(paths="\n".join(accepted), marker=marker), documents=marker)
+    except Failed as failure:   # each accepted file says why it was not read
+        failed = " ".join(str(failure).splitlines()[:2])
         return {**results, **{item: File(real, note=failed) for real, items in accepted.items() for item in items}}
     for header, body in documents(text, marker):
         written, _, path = header.partition(" ")
@@ -198,14 +197,15 @@ class NodeHost:
     files: dict[Wanted, File]
 
 
-def inspect(ctx: Context, host: str) -> NodeHost | str:
-    """Everything node_apps joins, or the reply to return when the host could not be read."""
-    text = ctx.ssh.text(host, DISCOVERY.render(), limit=PARSE_LIMIT)
-    if text.startswith("exit "):
-        return clip(text)
-    found = nodeconfig.parse_discovery(text)
-    web = ctx.ssh.text(host, sites.CONFIGURATION.render(), limit=PARSE_LIMIT)
-    configuration = None if web.startswith("exit ") else webconfig.parse(web)
+def inspect(ctx: Context, host: str) -> NodeHost:
+    """Everything node_apps joins. A failed discovery raises Failed; without the web configuration, no site is
+    joined."""
+    found = nodeconfig.parse_discovery(ctx.ssh.read(host, DISCOVERY.render()))
+    configuration: webconfig.Configuration | None
+    try:
+        configuration = webconfig.parse(ctx.ssh.read(host, sites.CONFIGURATION.render()))
+    except Failed:
+        configuration = None
     roots = nodeconfig.app_roots(found, configuration)
     declared = {"app": set(roots), "pm2": set(found.pm2_homes),
                 "docroot": configuration.docroots() if configuration else set()}
@@ -227,8 +227,9 @@ class NodeLogs:
 def log_sources(ctx: Context, host: str) -> NodeLogs:
     """The log files the Node.js applications declare (systemd units, PM2 dumps) and the units that log to the
     journal: for `logs`, and for the rule that lets a declared log outside the readable roots be read."""
-    text = ctx.ssh.text(host, LOG_SOURCES.render(), limit=PARSE_LIMIT)
-    if text.startswith("exit "):
+    try:
+        text = ctx.ssh.read(host, LOG_SOURCES.render())
+    except Failed:   # units and PM2 homes that cannot be read declare nothing
         return NodeLogs([], [])
     found = nodeconfig.parse_discovery(text)
     if found.pm2_homes:
@@ -249,10 +250,7 @@ def node_runtime(ctx: Context, host: str) -> str:
     """Node.js installed on the host: the node of the login PATH, and every installation found in the usual places
     (distribution, n, nvm, volta, fnm, asdf, Plesk, CloudLinux, cPanel) with its version and its global packages
     (npm, pm2, yarn...). Which installation an application really runs is in node_apps."""
-    text = ctx.ssh.text(host, RUNTIME.render(), limit=PARSE_LIMIT)
-    if text.startswith("exit "):
-        return clip(text)
-    return clip(nodeconfig.describe_runtimes(nodeconfig.parse_discovery(text)))
+    return clip(nodeconfig.describe_runtimes(nodeconfig.parse_discovery(ctx.ssh.read(host, RUNTIME.render()))))
 
 
 @tool
@@ -264,9 +262,7 @@ def node_apps(ctx: Context, host: str) -> str:
     addresses, the nginx or Apache sites that send it requests, its logs, and its package.json (engines,
     start script, dependencies), .nvmrc or .node-version. Call it after host_overview."""
     inspected = inspect(ctx, host)
-    if isinstance(inspected, str):
-        return inspected
-    apps = nodeconfig.applications(inspected.found, inspected.configuration, inspected.files)
+    apps =nodeconfig.applications(inspected.found, inspected.configuration, inspected.files)
     return clip(nodeconfig.describe_apps(inspected.found, apps, inspected.configuration))
 
 
@@ -277,9 +273,7 @@ def journal(ctx: Context, host: str, unit: str, lines: int = 200, since_minutes:
     contain it, case-insensitive, among the last 20000. Only the services that start Node.js are readable, and
     only if the login user may read the journal (groups adm or systemd-journal). A name that is both a system and a
     user service gets the journal of each, one after the other."""
-    text = ctx.ssh.text(host, NODE_UNITS.render(), limit=PARSE_LIMIT)
-    if text.startswith("exit "):
-        return clip(text)
+    text = ctx.ssh.read(host, NODE_UNITS.render())
     scopes: dict[str, set[str]] = {}
     for found in nodeconfig.parse_units(nodeconfig.section_lines(text).get("units", [])):
         if nodeconfig.runs_node(found.command or ""):
@@ -303,7 +297,10 @@ def journal_section(ctx: Context, host: str, unit: str, scope: str, shown: int, 
     values: dict[str, str | int] = {"unit": unit, "lines": SCAN_LINES if grep else shown}
     if minutes:
         values["minutes"] = minutes
-    out = ctx.ssh.text(host, JOURNAL[(scope, bool(minutes))].render(**values), limit=PARSE_LIMIT)
+    try:
+        out = ctx.ssh.read(host, JOURNAL[(scope, bool(minutes))].render(**values))
+    except Failed as failure:
+        return False, str(failure)
     clock, rest = logparse.read_clock(out)
     if clock is None:
         return False, out
@@ -331,9 +328,7 @@ def pm2_status(ctx: Context, host: str) -> str:
     user that answers. Enabled by SERVERGATE_PM2_STATUS=1. Without it, node_apps shows the state of the last
     `pm2 save`."""
     marker = new_marker()
-    text = ctx.ssh.text(host, PM2_STATUS.render(marker=marker), limit=PARSE_LIMIT, documents=marker)
-    if text.startswith("exit "):
-        return clip(text)
+    text = ctx.ssh.read(host, PM2_STATUS.render(marker=marker), documents=marker)
     homes: dict[str, str | list] = {}
     for home, body in documents(text, marker):
         entries = nodeconfig.json_list(body)

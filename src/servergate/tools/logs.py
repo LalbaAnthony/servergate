@@ -22,7 +22,6 @@ from servergate.script import Script
 from servergate.tools.files import MAX_SINCE_MINUTES, SCAN_LINES, bounded, readable, scan, scan_notes
 from servergate.tools.registry import Context, tool
 from servergate.tools import node, sites
-from servergate.tools.sites import PARSE_LIMIT
 
 # The server's clock; the regular files of each root, three levels deep, and the directories and files the login
 # user cannot read; then, for each declared log, the files of its resolved directory whose name starts with its own.
@@ -80,15 +79,12 @@ def logs(ctx: Context, host: str) -> str:
     other files under /var/log and the extra roots, most recently written first. Size, last write and rotations for
     each; then the Node.js services that log to the systemd journal. A declared log outside /var/log is readable
     too. Read one with read_config_or_log, summarize it with log_summary, read the journal with journal."""
-    text = ctx.ssh.text(host, sites.CONFIGURATION.render(), limit=PARSE_LIMIT)
-    if text.startswith("exit "):
-        return clip(text)
+    configuration = webconfig.parse(ctx.ssh.read(host, sites.CONFIGURATION.render()))
     sources = node.log_sources(ctx, host)
-    declared = webconfig.declared_logs(webconfig.parse(text)) + sources.logs
+    declared = webconfig.declared_logs(configuration) + sources.logs
     paths = sorted({log.path for log in declared if log.path})
     roots = (LOG_ROOT,) + tuple(root for root in ctx.config.extra_roots if root != LOG_ROOT)
-    listing_text = ctx.ssh.text(host, LOG_FILES.render(roots="\n".join(roots), declared="\n".join(paths)),
-                                limit=PARSE_LIMIT)
+    listing_text = ctx.ssh.read(host, LOG_FILES.render(roots="\n".join(roots), declared="\n".join(paths)))
     clock, rest = logparse.read_clock(listing_text)
     if clock is None:
         return clip(listing_text)

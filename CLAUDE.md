@@ -20,7 +20,7 @@ An MCP server that gives a coding agent typed, scoped access to PHP/WordPress an
 - `src/servergate/inventory.py`: aliases from `~/.ssh/config` and `ssh -G`; never connects.
 - `src/servergate/script.py`: `Script` constants and `render()`, the only way a value enters a remote script.
 - `src/servergate/ssh.py`: the single place a remote command runs (`SSH.text`, `SSH.read` for an output a tool parses, `SSH.resolve`, `SSH.resolve_all` for a batch of paths in one connection), audit log.
-- `src/servergate/output.py`: `Refused`, `NotFound`, `exit N` and `Failed`, redaction (JSON-aware for a JSON document), clipping, the local `grep` filter.
+- `src/servergate/output.py`: `Refused`, `NotFound`, `exit N` and `Failed`, the limits `MAX_OUTPUT` (a reply) and `PARSE_LIMIT` (what `SSH.read` hands to a parser), redaction (JSON-aware for a JSON document), clipping, the local `grep` filter.
 - `src/servergate/webconfig.py`: parses nginx, Apache, PHP ini and PHP-FPM lines into sites, pools, proxy backends, Passenger settings, declared logs and the order of PHP settings, for `tools/sites.py`, `tools/files.py`, `tools/logs.py` and `tools/node.py`; never connects.
 - `src/servergate/nodeconfig.py`: parses what `tools/node.py` reads (processes, sockets, systemd units, Node.js installations, PM2 dumps and lists, `package.json`) and joins it into applications, their declared logs and roots; never connects.
 - `src/servergate/logparse.py`: reads log lines locally (times, JSON lines included, error signatures, access log fields) for `tools/files.py`, `tools/logs.py` and `tools/node.py`; never connects.
@@ -63,6 +63,6 @@ The SSH account keeps all its rights on the server. The code in `script.py`, `ss
 - Keep `src/**/*.py` in the `cache-keys` of `pyproject.toml`: without it, `uvx --from <checkout>` runs a stale build.
 - Python 3.10 or later. Remote scripts are POSIX `sh`.
 - Every change to `script.py`, `ssh.py`, `policy.py` or `tools/` comes with an offline test.
-- A reply that is not data starts with `REFUSED`, `NOT FOUND` or `exit N`: raise `Refused` or `NotFound` below a tool, never return the text yourself. `SSH.read` raises `Failed` for a script whose output the tool parses.
+- A reply that is not data starts with `REFUSED`, `NOT FOUND` or `exit N`: raise `Refused` or `NotFound` below a tool, never return the text yourself. A tool that parses an output reads it with `SSH.read`, which raises `Failed`; never test the text for `exit` (`test_structure.py` fails on it).
 - A new tool is a function decorated with `@tool` in a module of `tools/`, imported in `tools/__init__.py`; nothing else lists tools.
 - When behaviour changes, update `README.md` and `docs/architecture.md` (the release writes `CHANGELOG.md`); record what you ran in `docs/verification.md`.

@@ -12,11 +12,10 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 from servergate import logparse, policy, webconfig
-from servergate.output import TRUNCATED_PREFIX, NotFound, clip
+from servergate.output import TRUNCATED_PREFIX, Failed, NotFound, clip
 from servergate.script import Script
 from servergate.tools.registry import Context, tool
 from servergate.tools import node, sites
-from servergate.tools.sites import PARSE_LIMIT
 
 LIST_DIR = Script("ls -la -- {path}")
 SEARCH_FILE = Script("grep -n -i -F -m 500 -e {needle} -- {path} || echo 'no match'")
@@ -88,7 +87,7 @@ def bounded(value: int, low: int, high: int) -> int:
 
 def read_range(ctx: Context, host: str, real: str, start: int, lines: int, grep: str, around: int) -> str:
     scripts = GZIP if real.endswith(".gz") else PLAIN
-    text = ctx.ssh.read(host, scripts["range"].render(start=start, lines=lines, path=real), limit=PARSE_LIMIT)
+    text = ctx.ssh.read(host, scripts["range"].render(start=start, lines=lines, path=real))
     if not text:
         raise NotFound(f"{real} has fewer than {start} lines")
     numbered = [line if line.startswith(TRUNCATED_PREFIX) else f"{start + index}:{line}"
@@ -116,9 +115,10 @@ class Scan:
 
 
 def scan(ctx: Context, host: str, real: str, lines: int) -> Scan | str:
-    """The last `lines` lines of `real`, or the reply to return when the read failed."""
+    """The last `lines` lines of `real`, or the output as the reply when it does not start with the server's clock.
+    A failed read raises Failed."""
     scripts = GZIP if real.endswith(".gz") else PLAIN
-    text = ctx.ssh.text(host, scripts["scan"].render(lines=lines, path=real), limit=SCAN_LIMIT)
+    text = ctx.ssh.read(host, scripts["scan"].render(lines=lines, path=real), limit=SCAN_LIMIT)
     clock, rest = logparse.read_clock(text)
     if clock is None:
         return clip(text)
@@ -191,8 +191,10 @@ def declared_log_directories(ctx: Context, host: str, real: str) -> list[tuple[s
     def named(logs: list[webconfig.DeclaredLog]) -> list[str]:
         return [log.path for log in logs if log.path and policy.is_rotation(posixpath.basename(log.path), name)]
 
-    text = ctx.ssh.text(host, sites.CONFIGURATION.render(), limit=PARSE_LIMIT)
-    paths = [] if text.startswith("exit ") else named(webconfig.declared_logs(webconfig.parse(text)))
+    try:
+        paths = named(webconfig.declared_logs(webconfig.parse(ctx.ssh.read(host, sites.CONFIGURATION.render()))))
+    except Failed:   # a configuration that cannot be read declares no log
+        paths = []
     if not paths:
         paths = named(node.log_sources(ctx, host).logs)
     directories: dict[str, str | None] = {}

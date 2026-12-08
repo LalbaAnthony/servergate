@@ -1,6 +1,6 @@
 # Refactoring plan
 
-Status: proposed on 8 December 2026, not started. Scope: the code that grew with the Node.js tools of 0.2.0, so that the next tools land on a sound base.
+Status: proposed on 8 December 2026. Lot 1 done on `refactor/node-foundations`, not merged; lots 2 to 6 not started. Scope: the code that grew with the Node.js tools of 0.2.0, so that the next tools land on a sound base.
 
 Every lot keeps the behaviour. The text of every `Script` stays the same, so the audit log and the write tripwire do not move; the `REFUSED`, `NOT FOUND` and `exit N` replies stay identical to the character; the offline tests pass at each commit. A lot that would change a remote script is out of scope.
 
@@ -8,15 +8,15 @@ Every lot keeps the behaviour. The text of every `Script` stays the same, so the
 
 The review that led to this plan found four bugs, fixed on `develop` before any refactoring:
 
-- `read_config_or_log` with `from_line` returned unnumbered lines when the first line read started with `exit `: it took the line for a failed command. `SSH.read` now raises a failure as `Failed` instead of encoding it in the text; only this read uses it so far.
+- `read_config_or_log` with `from_line` returned unnumbered lines when the first line read started with `exit `: it took the line for a failed command. `SSH.read` now raises a failure as `Failed` instead of encoding it in the text; lot 1 extends it to every parsed read.
 - `from_line` reached `tail -n +N` unbounded, against invariant 3 of [security.md](security.md). It is capped at 1,000,000,000.
 - A systemd unit with `StandardOutput=append:<file>` and no `StandardError=` was said to log to the journal, though systemd's default `StandardError=inherit` sends both streams to the file. `nodeconfig.standard_streams` and `nodeconfig.logs_to_journal` model the defaults.
 - `journal` kept one unit per name: a system service and a user service with the same name were read in whichever scope came last. It now reads the journal of each scope the name has.
 
 ## Findings
 
-1. **Failures signalled in the text.** `SSH.text` returns `exit N` and the output on failure, and 12 call sites in `tools/sites.py`, `tools/files.py`, `tools/logs.py` and `tools/node.py` test `startswith("exit ")`. None of them can be fooled today, because each script prints a known first line, but the next one may not: that is how the `from_line` bug happened.
-2. **Tool modules import each other.** `files` imports `node` and `sites`; `logs` imports `files`, `node` and `sites`; `node` imports `sites`. `PARSE_LIMIT`, a limit of every parsing tool, lives in `tools/sites.py`. The web configuration is read in five places (`sites`, `php_effective`, `files.declared_log_directories`, `node.inspect`, `logs`) with three ways of handling its failure.
+1. **Failures signalled in the text** (fixed by lot 1). `SSH.text` returns `exit N` and the output on failure, and 12 call sites in `tools/sites.py`, `tools/files.py`, `tools/logs.py` and `tools/node.py` test `startswith("exit ")`. None of them can be fooled today, because each script prints a known first line, but the next one may not: that is how the `from_line` bug happened.
+2. **Tool modules import each other.** `files` imports `node` and `sites`; `logs` imports `files`, `node` and `sites`; `node` imports `sites`. The web configuration is read in five places (`sites`, `php_effective`, `files.declared_log_directories`, `node.inspect`, `logs`): since lot 1, three let `Failed` reach the registry and two read it as declaring nothing.
 3. **One SSH connection per directory.** `files.declared_log_directories` resolves each declared log directory with its own `SSH.resolve`. On a host where many sites write an `access.log` in their own directory, reading one declared log outside the roots opens as many connections, each up to 30 s, although `SSH.resolve_all` does it in one.
 4. **`nodeconfig.py` does too much.** About 1,080 lines and six concerns: the model, the parsing of the discovery script (processes, sockets, systemd units, installations, PM2 homes), the planning of file reads, PM2 dumps and lists, Passenger, the assembly of applications and the replies. Passenger is split with `webconfig.py`: `nodeconfig.passenger_on` repeats `webconfig.passenger_app`, and `nodeconfig.passenger_root_of` builds a throwaway `Site` to call `webconfig.passenger_root`.
 5. **`webconfig.py` serves as a general library.** `nodeconfig.py` borrows `Line`, `config_lines`, `HEADER`, `GREP_LINE`, `apache_words`, `DeclaredLog`, `declared_log`, `log_path` and `address_key` from it. Splitting an output into `@@` sections is written twice (`webconfig.parse` and `nodeconfig.section_lines`), and `SECTION` is defined in both.
@@ -29,6 +29,8 @@ The review that led to this plan found four bugs, fixed on `develop` before any 
 Work on a branch `refactor/node-foundations` cut from `develop`. Recommended order: 1, 2, 3, then 4 to 6 as wanted. Lot 6 comes last so that the imports of the tests move once.
 
 ### Lot 1: failures raised, never encoded in the text
+
+Done on `refactor/node-foundations`, 8 December 2026. Every reply stays identical to the character: tests written first against the previous code, with `FakeHost.failing` (every script containing a given part fails), pass unchanged after it. `tests/test_structure.py` now fails on a `startswith` of a text starting with `exit` anywhere in the package. The checklist of [security.md](security.md) holds: no tool, script text, refusal or readable root changed, and every output still goes through `SSH.text` or `SSH.read`.
 
 - Give `SSH.read` a `documents` parameter, as `SSH.text` has, and `PARSE_LIMIT` as its default limit, moved to `output.py` next to `MAX_OUTPUT`.
 - Replace the 12 remaining `startswith("exit ")` tests with `SSH.read`. A tool that returns the failure lets `Failed` reach the registry; the three readers that go on without the data (`files.declared_log_directories`, the web configuration of `node.inspect`, `node.log_sources`) catch `Failed` explicitly.

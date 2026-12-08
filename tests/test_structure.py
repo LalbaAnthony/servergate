@@ -51,6 +51,15 @@ def test_the_offline_guard_stops_a_real_ssh():
         subprocess.run(["ssh", "-G", "--", "acme-prod"])
 
 
+def test_a_failure_is_never_read_from_the_text():
+    """A tool that parses an output reads it with SSH.read, which raises Failed: no test of the text for `exit`, which
+    a line of a file can start with too."""
+    for path, tree in modules().items():
+        tested = [node.lineno for node in calls(tree, "startswith") for arg in node.args
+                  if isinstance(arg, ast.Constant) and isinstance(arg.value, str) and arg.value.startswith("exit")]
+        assert not tested, f"{path}:{tested}: a failure read from the text; read the output with SSH.read"
+
+
 def test_raw_remote_output_stays_inside_ssh():
     """Outside ssh.py, a host is reached through SSH.text (filtered output) or SSH.resolve (a path) only."""
     for path, tree in modules().items():
