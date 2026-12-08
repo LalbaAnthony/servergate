@@ -4,7 +4,7 @@ Every test runs with an empty home directory (no ~/.ssh/config) and fails if it 
 rsync. The `host` fixture adds the aliases of ALIASES to that home and answers every `ssh` with FakeHost; the tools
 receive it as their runner, and the command line reaches it through `subprocess.run`. Its clock reads
 2026-12-05 10:00:00 +0100 (SERVER_CLOCK). It answers ssh.RESOLVE_ALL and tools.node.READ_FILES from `links`, `missing`
-and `files`. `site_configuration` and `apache_configuration` are what tools.sites.CONFIGURATION prints on a small
+and `files`, and fails every script that holds a part listed in `failing`. `site_configuration` and `apache_configuration` are what tools.sites.CONFIGURATION prints on a small
 nginx and PHP-FPM host, and on an Apache host with the PHP module. `node_host` plays a Node.js host (NODE_DISCOVERY,
 NODE_CONFIGURATION, NODE_FILES).
 """
@@ -54,6 +54,7 @@ class FakeHost:
         self.links: dict[str, str] = {}          # path -> where a symlink really points
         self.files: dict[str, str] = {}          # resolved path -> content
         self.scripts: dict[str, tuple[int, str]] = {}   # exact script -> (exit code, output)
+        self.failing: dict[str, tuple[int, str]] = {}   # part of a script -> (exit code, output) of every script with it
         self.missing: set[str] = set()           # paths `readlink -f` cannot resolve
         self.calls: list[str] = []               # scripts that reached the host
         self.argv: list[list[str]] = []          # every ssh command line
@@ -77,6 +78,9 @@ class FakeHost:
     def answer(self, script: str) -> tuple[int, str]:
         if script in self.scripts:
             return self.scripts[script]
+        failed = next((answer for part, answer in self.failing.items() if part in script), None)
+        if failed is not None:
+            return failed
         if script.startswith(BATCH_SCRIPT):
             return self.batch(shlex.split(script))
         if script.startswith(CLOCK_SCRIPT):

@@ -744,6 +744,51 @@ def test_logs_lists_the_logs_the_node_applications_declare(tools, host):
                         "journal unit=\"acme-jobs@<instance>.service\"\n")
 
 
+# -- failed reads ----------------------------------------------------------------------------------------------------
+
+FAILURE = (255, "ssh: connect to host 203.0.113.10 port 22: timed out, token=abc123")
+FAILED_REPLY = "exit 255\nssh: connect to host 203.0.113.10 port 22: timed out, token=[REDACTED]"
+
+
+@pytest.mark.parametrize("tool, arguments, failing", [
+    ("sites", {}, CONFIGURATION.render().text),
+    ("php_effective", {"site": "acme.example"}, CONFIGURATION.render().text),
+    ("logs", {}, CONFIGURATION.render().text),
+    ("node_apps", {}, DISCOVERY.render().text),
+    ("node_runtime", {}, RUNTIME.render().text),
+    ("journal", {"unit": "acme-api.service"}, NODE_UNITS.render().text),
+    ("pm2_status", {}, "pm2 jlist"),
+    ("log_summary", {"path": "/var/log/app.log", "kind": "errors"}, "tail -n 5000 -- /var/log/app.log"),
+    ("read_config_or_log", {"path": "/var/log/app.log", "since_minutes": 5}, "tail -n 20000 -- /var/log/app.log"),
+    ("read_config_or_log", {"path": "/var/log/app.log", "from_line": 3}, "tail -n +3 -- /var/log/app.log"),
+])
+def test_a_tool_returns_the_failed_read_of_what_it_parses(tools, host, tool, arguments, failing):
+    host.failing[failing] = FAILURE
+    assert getattr(tools, tool)("acme-prod", **arguments) == FAILED_REPLY
+
+
+def test_logs_returns_a_failed_listing(tools, host, site_configuration):
+    host.scripts[CONFIGURATION.render().text] = (0, site_configuration)
+    host.failing["stat -c '%Y|%s|%F|%n'"] = FAILURE
+    assert tools.logs("acme-prod") == FAILED_REPLY
+
+
+def test_php_effective_says_when_the_user_ini_cannot_be_read(tools, host, site_configuration):
+    configure_acme(host, site_configuration)
+    host.scripts[PER_DIRECTORY[".user.ini"].render(path="/var/www/acme/releases/42/public/.user.ini").text] = (
+        2, "grep: /var/www/acme/releases/42/public/.user.ini: Permission denied")
+    out = tools.php_effective("acme-prod", "acme.example", "memory_limit")
+    assert ("\nnote: /var/www/acme/releases/42/public/.user.ini could not be read: grep: "
+            "/var/www/acme/releases/42/public/.user.ini: Permission denied\n") in out
+
+
+def test_node_apps_says_which_files_a_failed_read_left_out(tools, node_host):
+    node_host.failing["head -c 262144"] = (2, "head: cannot open: Permission denied")
+    out = tools.node_apps("acme-prod")
+    assert "  file: package.json: not read: exit 2 head: cannot open: Permission denied\n" in out
+    assert "  note: exit 2 head: cannot open: Permission denied\n" in out
+
+
 @pytest.mark.skipif(shutil.which("sh") is None, reason="needs a local sh to parse the scripts")
 @pytest.mark.parametrize("name, template", sorted(all_scripts().items()))
 def test_every_script_parses_under_sh(name, template):

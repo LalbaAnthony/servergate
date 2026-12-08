@@ -279,6 +279,14 @@ def test_nothing_else_of_a_pm2_home_is_read(tools, host, path):
     assert not set(host.commands()) & {"tail", "grep", "gzip", "date"}
 
 
+def test_a_path_outside_the_roots_is_refused_when_nothing_that_declares_logs_can_be_read(tools, host):
+    failure = (255, "ssh: connect to host 203.0.113.10 port 22: timed out")
+    host.failing[CONFIGURATION.render().text] = host.failing[LOG_SOURCES.render().text] = failure
+    assert tools.read_config_or_log("acme-prod", "/srv/acme/logs/app.log").startswith("REFUSED")
+    assert host.calls == ["readlink -f -- /srv/acme/logs/app.log", CONFIGURATION.render().text,
+                          LOG_SOURCES.render().text]
+
+
 def test_the_node_log_sources_are_read_only_when_the_web_configuration_declares_no_log_of_that_name(
         tools, host, site_configuration):
     host.scripts[CONFIGURATION.render().text] = (0, site_configuration.replace(
