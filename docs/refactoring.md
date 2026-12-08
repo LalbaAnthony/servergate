@@ -1,6 +1,6 @@
 # Refactoring plan
 
-Status: proposed on 8 December 2026. Lots 1 to 3 done on `refactor/node-foundations`, not merged; lots 4 to 6 not started. Scope: the code that grew with the Node.js tools of 0.2.0, so that the next tools land on a sound base.
+Status: proposed on 8 December 2026. Lots 1 to 4 done on `refactor/node-foundations`, not merged; lots 5 and 6 not started. Scope: the code that grew with the Node.js tools of 0.2.0, so that the next tools land on a sound base.
 
 Every lot keeps the behaviour. The text of every `Script` stays the same, so the audit log and the write tripwire do not move; the `REFUSED`, `NOT FOUND` and `exit N` replies stay identical to the character; the offline tests pass at each commit. A lot that would change a remote script is out of scope.
 
@@ -19,9 +19,9 @@ The review that led to this plan found four bugs, fixed on `develop` before any 
 2. **Tool modules import each other** (fixed by lot 2). `files` imports `node` and `sites`; `logs` imports `files`, `node` and `sites`; `node` imports `sites`. The web configuration is read in five places (`sites`, `php_effective`, `files.declared_log_directories`, `node.inspect`, `logs`): since lot 1, three let `Failed` reach the registry and two read it as declaring nothing.
 3. **One SSH connection per directory** (fixed by lot 2). `files.declared_log_directories` resolves each declared log directory with its own `SSH.resolve`. On a host where many sites write an `access.log` in their own directory, reading one declared log outside the roots opens as many connections, each up to 30 s, although `SSH.resolve_all` does it in one.
 4. **`nodeconfig.py` does too much** (fixed by lot 3, down to about 840 lines). About 1,080 lines and six concerns: the model, the parsing of the discovery script (processes, sockets, systemd units, installations, PM2 homes), the planning of file reads, PM2 dumps and lists, Passenger, the assembly of applications and the replies. Passenger is split with `webconfig.py`: `nodeconfig.passenger_on` repeats `webconfig.passenger_app`, and `nodeconfig.passenger_root_of` builds a throwaway `Site` to call `webconfig.passenger_root`.
-5. **`webconfig.py` serves as a general library.** `nodeconfig.py` borrows `Line`, `config_lines`, `HEADER`, `GREP_LINE`, `apache_words`, `DeclaredLog`, `declared_log`, `log_path` and `address_key` from it. Splitting an output into `@@` sections is written twice (`webconfig.parse` and `nodeconfig.section_lines`), and `SECTION` is defined in both.
+5. **`webconfig.py` serves as a general library** (fixed by lot 4). `nodeconfig.py` borrows `Line`, `config_lines`, `HEADER`, `GREP_LINE`, `apache_words`, `DeclaredLog`, `declared_log`, `log_path` and `address_key` from it. Splitting an output into `@@` sections is written twice (`webconfig.parse` and `nodeconfig.section_lines`), and `SECTION` is defined in both.
 6. **Declared files are typed by strings.** `Wanted.kind` is `"app"`, `"pm2"` or `"docroot"`, `fetch` dispatches on it with `if`/`elif`, and `declared` is a `dict[str, set[str]]` keyed by the same strings. In `policy.py`, `_check_declared_file` and `check_per_directory_file` are the same check with two messages.
-7. **Small duplicates.** `bounded` is defined in `tools/files.py` and `tools/node.py`; `MAX_SINCE_MINUTES` and `SCAN_LINES` in both; `MAX_TAIL_LINES` and `MAX_LINES` are the same 2000 (all fixed by lot 2, in `tools/reading.py`). `webconfig.file_of` repeats `Setting.file`.
+7. **Small duplicates.** `bounded` is defined in `tools/files.py` and `tools/node.py`; `MAX_SINCE_MINUTES` and `SCAN_LINES` in both; `MAX_TAIL_LINES` and `MAX_LINES` are the same 2000 (all fixed by lot 2, in `tools/reading.py`). `webconfig.file_of` repeats `Setting.file` (fixed by lot 4: `Setting.file` calls `confparse.file_of`).
 8. **Tests do not mirror the modules.** `tests/test_tools.py` holds about 800 lines for every tool module, while each other module has its own test file. `tests/conftest.py` carries about 460 lines, most of them sample outputs. `FakeHost.batch` finds its marker by position in the script text (`words.index("printf", 3) + 2`), so any edit of `RESOLVE_ALL` or `READ_FILES` breaks it.
 
 ## Lots
@@ -57,6 +57,8 @@ Done on `refactor/node-foundations`, 8 December 2026. No script changed; every r
 - `tests/test_nodeconfig.py` splits the same way.
 
 ### Lot 4: shared parsing primitives out of `webconfig.py`
+
+Done on `refactor/node-foundations`, 8 December 2026. The 47 script templates are identical: `declared.CONFIGURATION` writes its `@@` lines with `confparse.SECTION`. Every reply stays identical. `confparse.sections` is the loop that `webconfig.parse` and `nodeconfig.section_lines` both held, unchanged; `systemd.py` takes `Line`, `config_lines` and `HEADER` from `confparse.py` too, and `Setting.file` calls `confparse.file_of`. Two names of finding 5 stayed in `webconfig.py`: `apache_words`, which `nodeconfig.py` no longer uses since lot 3, and `address_key`, the form of a FastCGI address that `nodeconfig.py` matches against the backends of the sites of `webconfig.py`, a module it imports anyway. `test_log_path` moved to `tests/test_logsource.py`; `tests/test_confparse.py` is new.
 
 - `confparse.py`: `Line`, the line patterns, one `sections()` that replaces the two copies, and `SECTION`.
 - `logsource.py`: `DeclaredLog`, `declared_log`, `log_path`, used by `webconfig.py`, the Node.js parsers and `tools/logs.py`.
