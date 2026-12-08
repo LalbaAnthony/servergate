@@ -3,15 +3,20 @@
 Every test runs with an empty home directory (no ~/.ssh/config) and fails if it starts a real ssh, scp, sftp or
 rsync. The `host` fixture adds the aliases of ALIASES to that home and answers every `ssh` with FakeHost; the tools
 receive it as their runner, and the command line reaches it through `subprocess.run`. Its clock reads
-2026-12-05 10:00:00 +0100 (SERVER_CLOCK). It answers ssh.RESOLVE_ALL and tools.declared.READ_FILES from `links`, `missing`
-and `files`, and fails every script that holds a part listed in `failing`. `site_configuration` and `apache_configuration` are what tools.declared.CONFIGURATION prints on a small
-nginx and PHP-FPM host, and on an Apache host with the PHP module. `node_host` plays a Node.js host (NODE_DISCOVERY,
+2026-12-05 10:00:00 +0100 (SERVER_CLOCK). It recognises ssh.RESOLVE_ALL and tools.declared.READ_FILES by their
+template and answers them from `links`, `missing` and `files`, and it fails every script that holds a part listed in
+`failing`.
+
+`site_configuration` and `apache_configuration` are what tools.declared.CONFIGURATION prints on a small nginx and
+PHP-FPM host, and on an Apache host with the PHP module. `node_host` plays a Node.js host (NODE_DISCOVERY,
 NODE_CONFIGURATION, NODE_FILES).
 """
 from __future__ import annotations
 
 import posixpath
+import re
 import shlex
+import string
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import PurePath
@@ -21,9 +26,10 @@ import pytest
 from servergate import systemd
 from servergate.config import Config
 from servergate.inventory import Inventory
-from servergate.ssh import PREAMBLE, SSH
+from servergate.script import Script
+from servergate.ssh import PREAMBLE, RESOLVE_ALL, SSH
 from servergate.tools import Context, registered
-from servergate.tools.declared import CONFIGURATION
+from servergate.tools.declared import CONFIGURATION, READ_FILES
 from servergate.tools.node import DISCOVERY
 
 ALIASES = ["acme-preprod", "acme-prod", "acme-root", "other-prod"]
@@ -31,10 +37,27 @@ NETWORK_CLIENTS = {"ssh", "scp", "sftp", "rsync"}
 # What `date '+%s %z'` prints on the fake host: 2026-12-05 10:00:00, UTC+01:00.
 CLOCK_SCRIPT = "date '+%s %z'; "
 SERVER_CLOCK = f"{int(datetime(2026, 12, 5, 10, tzinfo=timezone(timedelta(hours=1))).timestamp())} +0100"
-# Scripts that send a list of paths: ssh.RESOLVE_ALL and tools.declared.READ_FILES. Every file they read was last written
-# at FILE_MTIME, 2026-12-04 18:00:00 UTC.
-BATCH_SCRIPT = "printf '%s\\n' "
+# Every file that tools.declared.READ_FILES reads was last written at FILE_MTIME, 2026-12-04 18:00:00 UTC.
 FILE_MTIME = int(datetime(2026, 12, 4, 18, tzinfo=timezone.utc).timestamp())
+# A value as Script.render() writes it: a word shlex.quote leaves as is, or a single-quoted one.
+QUOTED = r"""(?:[\w@%+=:,./-]+|'[^']*'(?:"'"'[^']*')*)"""
+
+
+def rendered(script: Script) -> re.Pattern[str]:
+    """Every text that `script` renders to, each placeholder captured as the quoted value it was given."""
+    parts = [re.escape(literal) + (f"(?P<{name}>{QUOTED})" if name else "")
+             for literal, name, _, _ in string.Formatter().parse(script.template)]
+    return re.compile("".join(parts))
+
+
+def value(quoted: str) -> str:
+    """The value that Script.render() quoted."""
+    return shlex.split(quoted)[0]
+
+
+# The two scripts that send a list of paths, one per line, and print each answer after a marker line.
+RESOLVE_ALL_TEXT = rendered(RESOLVE_ALL)
+READ_FILES_TEXT = rendered(READ_FILES)
 
 
 class Toolbox:
@@ -82,8 +105,10 @@ class FakeHost:
         failed = next((answer for part, answer in self.failing.items() if part in script), None)
         if failed is not None:
             return failed
-        if script.startswith(BATCH_SCRIPT):
-            return self.batch(shlex.split(script))
+        for batch, reads in ((RESOLVE_ALL_TEXT, False), (READ_FILES_TEXT, True)):
+            match = batch.fullmatch(script)
+            if match:
+                return self.batch(value(match["paths"]).split("\n"), value(match["marker"]), reads)
         if script.startswith(CLOCK_SCRIPT):
             rc, out = self.answer(script[len(CLOCK_SCRIPT):])
             return rc, f"{SERVER_CLOCK}\n{out}"
@@ -135,13 +160,12 @@ class FakeHost:
                     return 0, "no match"
         return 0, "".join(line + "\n" for line in lines)
 
-    def batch(self, words: list[str]) -> tuple[int, str]:
-        """ssh.RESOLVE_ALL and tools.declared.READ_FILES: one path per line of their first value, each answer after a
-        line that starts with the marker the script carries."""
-        paths, marker = words[2].split("\n"), words[words.index("printf", 3) + 2]
+    def batch(self, paths: list[str], marker: str, reads: bool) -> tuple[int, str]:
+        """ssh.RESOLVE_ALL, or tools.declared.READ_FILES when `reads`: each answer after a line that starts with the
+        marker the script carries."""
         out: list[str] = []
         for path in paths:
-            if "readlink" in words:
+            if not reads:
                 out.append(f"{marker} {path}\n")
                 if path not in self.missing:
                     out.append(self.links.get(path, posixpath.normpath(path)) + "\n")

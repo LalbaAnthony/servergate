@@ -156,6 +156,12 @@ def test_resolve_all_resolves_every_path_in_one_connection(tools, host):
     assert tools.ssh.resolve_all("acme-prod", ["/srv/new\nline"]) == {} and len(host.calls) == 1
 
 
+def test_resolve_all_sends_paths_with_quotes_and_spaces_as_one_value(tools, host):
+    odd = ["/srv/it's here", "/srv/a b", "/srv/$(id)"]
+    assert tools.ssh.resolve_all("acme-prod", odd) == {path: path for path in odd}
+    assert shlex.quote("\n".join(odd)) in host.calls[0]
+
+
 def test_resolve_all_keeps_only_unambiguous_answers(tools, host, monkeypatch):
     monkeypatch.setattr(ssh, "new_marker", lambda: "@@0123456789abcdef")
     script = ssh.RESOLVE_ALL.render(paths="/a\n/b\n/c\n/d\n/e", marker="@@0123456789abcdef").text
