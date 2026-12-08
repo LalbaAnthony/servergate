@@ -38,6 +38,9 @@ NETWORK_CLIENTS = {"ssh", "scp", "sftp", "rsync"}
 # What `date '+%s %z'` prints on the fake host: 2026-12-05 10:00:00, UTC+01:00.
 CLOCK_SCRIPT = "date '+%s %z'; "
 SERVER_CLOCK = f"{int(datetime(2026, 12, 5, 10, tzinfo=timezone(timedelta(hours=1))).timestamp())} +0100"
+# A failed connection, with a secret in its message, and the reply of a tool whose parsed read meets it.
+FAILURE = (255, "ssh: connect to host 203.0.113.10 port 22: timed out, token=abc123")
+FAILED_REPLY = "exit 255\nssh: connect to host 203.0.113.10 port 22: timed out, token=[REDACTED]"
 # Every file that tools.declared.READ_FILES reads was last written at FILE_MTIME, 2026-12-04 18:00:00 UTC.
 FILE_MTIME = int(datetime(2026, 12, 4, 18, tzinfo=timezone.utc).timestamp())
 # A value as Script.render() writes it: a word shlex.quote leaves as is, or a single-quoted one.
@@ -265,6 +268,11 @@ def apache_configuration() -> str:
 # - www-data runs a node process of other.service, whose unit file does not name node;
 # - something that is not Node.js listens on 127.0.0.1:5000; /home/olduser/.pm2 has no daemon and no dump.
 NODE_DISCOVERY = sample("node_discovery.txt")
+
+
+def section(name: str) -> str:
+    """A section of NODE_DISCOVERY, with its `@@` line."""
+    return f"@@ {name}\n" + NODE_DISCOVERY.split(f"@@ {name}\n", 1)[1].split("\n@@ ", 1)[0] + "\n"
 
 
 # The web servers of the Node.js host: nginx proxies to the API (a port and a socket), to PM2's acme-web through an

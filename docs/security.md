@@ -46,7 +46,7 @@ So every line that builds a remote command is security code. A defect there beco
 - [ ] The command does not execute application code. If it must, the tool is off by default and scoped by configuration.
 - [ ] A file the tool reads outside the roots is named by the host, through a `policy.py` check on its resolved path, never by the agent.
 - [ ] Output goes through `SSH.text()`, or `SSH.read()` when the tool parses it.
-- [ ] `tests/test_tools.py::test_no_script_writes_or_calls_an_impure_command` still passes without editing its forbidden list. It collects every `Script` constant of the package by itself.
+- [ ] `tests/test_scripts.py::test_no_script_writes_or_calls_an_impure_command` still passes without editing its forbidden list. It collects every `Script` constant of the package by itself.
 - [ ] An offline test covers the normal case, a hostile input and the refusal.
 - [ ] `commands/doctor.py` checks the refusal if the tool introduces a new kind.
 - [ ] The tool table in `docs/architecture.md` is updated.

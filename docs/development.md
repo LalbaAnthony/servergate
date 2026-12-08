@@ -14,13 +14,15 @@ These commands are for working on the package: they run the checkout in the proj
 
 ## Tests
 
-All tests in `tests/` are offline. In `conftest.py`, every test runs with an empty home directory (no `~/.ssh/config`) and fails if it starts a real `ssh`, `scp`, `sftp` or `rsync`. The `host` fixture adds test aliases to that home and answers every `ssh` with `FakeHost`, which answers `ssh -G` and plays a small Linux host for the scripts, the batched path resolution and file reads of the Node.js tools included. The `node_host` fixture plays a Node.js host: systemd units, PM2, Passenger, processes and sockets. The tools receive `FakeHost` as their runner; code that builds its own `Inventory`, such as the command line, reaches it through `subprocess.run`.
+All tests in `tests/` are offline. In `conftest.py`, every test runs with an empty home directory (no `~/.ssh/config`) and fails if it starts a real `ssh`, `scp`, `sftp` or `rsync`. The `host` fixture adds test aliases to that home and answers every `ssh` with `FakeHost`, which answers `ssh -G` and plays a small Linux host for the scripts, the batched path resolution and file reads of the Node.js tools included. The `node_host` fixture plays a Node.js host: systemd units, PM2, Passenger, processes and sockets. The tools receive `FakeHost` as their runner; code that builds its own `Inventory`, such as the command line, reaches it through `subprocess.run`. `FakeHost` recognises `ssh.RESOLVE_ALL` and `declared.READ_FILES` by their template. The sample outputs it answers with live in `tests/samples/`: the web configuration of a PHP host and of an Apache host, and the discovery, web configuration and files of a Node.js host. The files are one JSON document, so that no `package.json` in the repository looks like a manifest to a dependency scanner.
 
 | File                 | Covers                                                                                                                                                                                  |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test_hosts.py`      | Allowlist, root refusal, hostile host values, the `ssh` command line, audit, `~/.ssh/config` parsing, `ssh -G`, batched path resolution, per-document redaction, `SSH.read` failures    |
 | `test_paths.py`      | Roots, traversal, symbolic links, secrets files, declared logs outside the roots (PM2 logs included), quoting, `grep`, context, line ranges, time windows, `.gz`                        |
-| `test_tools.py`      | Each tool's script and result, the tool schemas, the write tripwire, `node` and `pm2` confined to `-v` and `jlist`, every script parsed by `sh -n`, scripts run under a real local `sh` |
+| `test_scripts.py`    | Every remote script: the write tripwire, `node` and `pm2` confined to `-v` and `jlist`, every script parsed by `sh -n`, scripts run under a real local `sh`                             |
+| `test_server.py`     | The tools the server lists, their parameters and schemas, its instructions, a script for every choice of every tool, the reply of a tool whose parsed read fails                        |
+| `test_tools_*.py`    | One file per tool module of `tools/` (`sites`, `node`, `logs`, `php`, `web_server`, `system`, `wordpress`): what each tool sends and what it returns                                    |
 | `test_confparse.py`  | Sections of a script's output, `file:line:content` lines and the others, the file of a source, `[section]` headers and `grep -n` lines                                                  |
 | `test_logsource.py`  | The path of a declared log: quotes, `${APACHE_LOG_DIR}`, the Apache ServerRoot, pipes, syslog, variables, devices                                                                       |
 | `test_webconfig.py`  | Parsing of nginx, Apache, PHP ini and PHP-FPM lines, site-to-pool joins, the order of PHP settings, declared logs, proxy backends, Passenger                                            |
@@ -62,7 +64,7 @@ Use a host you are allowed to inspect, preferably a staging one. Record the outc
 2. Declare the script as a module-level `Script` constant. A choice is a `Literal` type alias and a dict of `Script`s keyed by its values; a value from the agent is a `{placeholder}` filled by `render()`.
 3. Write the function: `@tool`, first parameter `ctx: Context`, then the parameters the agent sends. Its docstring is what the agent reads: say what it answers and when to prefer another tool. An opt-in tool is `@tool(enabled=...)`, a predicate on the `Config`.
 4. Call `ctx.ssh.text()` for output returned as it is, `ctx.ssh.read()` for an output the tool parses (it raises `Failed`), `ctx.ssh.resolve()` then a `policy` check for a path. Raise `Refused` or `NotFound`; never return their text yourself.
-5. Go through the checklist in [security.md](security.md).
+5. Write its offline tests in `tests/test_tools_<module>.py`, then go through the checklist in [security.md](security.md).
 6. Update the tool tables in `README.md` and `docs/architecture.md`.
 
 The server, `servergate doctor`, the write tripwire, the schema tests and the parameter check read the registry: there is no list of tools to update.
