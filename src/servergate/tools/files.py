@@ -87,9 +87,7 @@ def bounded(value: int, low: int, high: int) -> int:
 
 def read_range(ctx: Context, host: str, real: str, start: int, lines: int, grep: str, around: int) -> str:
     scripts = GZIP if real.endswith(".gz") else PLAIN
-    text = ctx.ssh.text(host, scripts["range"].render(start=start, lines=lines, path=real), limit=PARSE_LIMIT)
-    if text.startswith("exit "):
-        return clip(text)
+    text = ctx.ssh.read(host, scripts["range"].render(start=start, lines=lines, path=real), limit=PARSE_LIMIT)
     if not text:
         raise NotFound(f"{real} has fewer than {start} lines")
     numbered = [line if line.startswith(TRUNCATED_PREFIX) else f"{start + index}:{line}"

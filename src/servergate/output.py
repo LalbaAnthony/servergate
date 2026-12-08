@@ -2,7 +2,7 @@
 
 A reply that is not data starts with `REFUSED`, `NOT FOUND` or `exit N`. The first two are raised as `Refused` and
 `NotFound` anywhere below a tool; the tool registry turns them into their text. `exit N` prefixes the output of a
-remote command that failed.
+remote command that failed: `SSH.text` returns it, `SSH.read` raises it as `Failed`.
 
 Redaction is best-effort masking of secrets: a heuristic, not a guarantee (docs/security.md).
 """
@@ -36,6 +36,16 @@ class NotFound(Reply):
     """The thing is not on this host."""
 
     prefix = "NOT FOUND"
+
+
+class Failed(Reply):
+    """A remote command whose output a tool parses exited with a non-zero code (SSH.read). Its text is the whole reply,
+    `exit N` and the output, redacted and clipped: what SSH.text would have returned."""
+
+    prefix = "exit"
+
+    def __str__(self) -> str:
+        return self.message
 
 
 def failure(rc: int, output: str) -> str:

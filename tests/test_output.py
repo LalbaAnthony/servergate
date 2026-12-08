@@ -5,7 +5,7 @@ import time
 import pytest
 
 from servergate.config import Config
-from servergate.output import (STATUS_PREFIXES, NotFound, Refused, clip, failure, json_document, keep, redact,
+from servergate.output import (STATUS_PREFIXES, Failed, NotFound, Refused, clip, failure, json_document, keep, redact,
                                redact_document, redact_documents)
 from servergate.ssh import SSH
 from servergate.tools import Context, tool
@@ -82,7 +82,7 @@ def scratch_tool():
         del REGISTRY[name]
 
 
-@pytest.mark.parametrize("reply", [Refused("nope"), NotFound("nothing here")])
+@pytest.mark.parametrize("reply", [Refused("nope"), NotFound("nothing here"), Failed("exit 2\nno such file")])
 def test_a_reply_raised_below_a_tool_is_returned_as_text(scratch_tool, tmp_path, reply):
     @scratch_tool
     def probe(ctx: Context, host: str) -> str:

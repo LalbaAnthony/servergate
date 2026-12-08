@@ -190,6 +190,15 @@ def test_from_line_reads_a_numbered_range(tools, host):
     assert tools.read_config_or_log("acme-prod", LOG, from_line=500).startswith("NOT FOUND")
 
 
+def test_from_line_tells_a_line_that_starts_with_exit_from_a_failure(tools, host):
+    host.files[LOG] = "starting\nexit 0 from worker 3\nnext line\n"
+    assert tools.read_config_or_log("acme-prod", LOG, from_line=2, tail_lines=2) == (
+        "2:exit 0 from worker 3\n3:next line\n")
+    host.scripts[f"tail -n +2 -- {LOG} | head -n 2"] = (255, "ssh: connect to host 203.0.113.10 port 22: timed out")
+    assert tools.read_config_or_log("acme-prod", LOG, from_line=2, tail_lines=2) == (
+        "exit 255\nssh: connect to host 203.0.113.10 port 22: timed out")
+
+
 def test_since_minutes_keeps_the_lines_of_the_window(tools, host):
     """The fake server clock reads 10:00 +0100: the last 15 minutes start at 09:45."""
     host.files[LOG] = LINES + "stack line without a time\n"

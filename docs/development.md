@@ -18,7 +18,7 @@ All tests in `tests/` are offline. In `conftest.py`, every test runs with an emp
 
 | File                 | Covers                                                                                                                                                                                  |
 | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `test_hosts.py`      | Allowlist, root refusal, hostile host values, the `ssh` command line, audit, `~/.ssh/config` parsing, `ssh -G`, batched path resolution, per-document redaction                         |
+| `test_hosts.py`      | Allowlist, root refusal, hostile host values, the `ssh` command line, audit, `~/.ssh/config` parsing, `ssh -G`, batched path resolution, per-document redaction, `SSH.read` failures    |
 | `test_paths.py`      | Roots, traversal, symbolic links, secrets files, declared logs outside the roots (PM2 logs included), quoting, `grep`, context, line ranges, time windows, `.gz`                        |
 | `test_tools.py`      | Each tool's script and result, the tool schemas, the write tripwire, `node` and `pm2` confined to `-v` and `jlist`, every script parsed by `sh -n`, scripts run under a real local `sh` |
 | `test_webconfig.py`  | Parsing of nginx, Apache, PHP ini and PHP-FPM lines, site-to-pool joins, the order of PHP settings, declared logs, proxy backends, Passenger                                            |

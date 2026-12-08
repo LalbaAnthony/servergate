@@ -7,6 +7,8 @@ import pytest
 
 from servergate import ssh
 from servergate.inventory import HostInfo, Inventory, ssh_config_aliases
+from servergate.output import Failed, clip
+from servergate.script import Script
 from servergate.ssh import PREAMBLE
 from servergate.tools.node import READ_FILES
 
@@ -74,6 +76,19 @@ def test_askpass_switches_off_batch_mode(tools, host, monkeypatch):
 
 def test_failures_are_reported_with_their_exit_code(tools, host):
     assert tools.system("acme-prod", "memory") == "exit 127\ncommand not found"
+
+
+def test_read_raises_a_failure_and_returns_any_output_as_data(tools, host):
+    """SSH.read: what a tool parses is never mistaken for a failure, whatever its first line says."""
+    script = Script("cat -- {path}")
+    host.scripts["cat -- /var/log/app.log"] = (0, "exit 1\ntoken=abc123\n" + "x" * 100)
+    assert tools.ssh.read("acme-prod", script.render(path="/var/log/app.log"), limit=30) == clip(
+        "exit 1\ntoken=[REDACTED]\n" + "x" * 100, 30)
+    host.scripts["cat -- /var/log/app.log"] = (2, "cat: Permission denied, token=abc123")
+    with pytest.raises(Failed) as raised:
+        tools.ssh.read("acme-prod", script.render(path="/var/log/app.log"))
+    assert str(raised.value) == tools.ssh.text("acme-prod", script.render(path="/var/log/app.log")) == (
+        "exit 2\ncat: Permission denied, token=[REDACTED]")
 
 
 def test_every_call_and_refusal_is_audited(tools, host):

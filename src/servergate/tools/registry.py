@@ -37,7 +37,7 @@ class ToolSpec:
 
     def bind(self, context: Context) -> Callable[..., Any]:
         """The tool as the MCP server calls it: the context filled in, its signature without that parameter, and
-        a `Refused` or `NotFound` raised anywhere below it returned as its text."""
+        a `Refused`, `NotFound` or `Failed` raised anywhere below it returned as its text."""
         function = self.function
 
         @functools.wraps(function)

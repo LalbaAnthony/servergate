@@ -1,8 +1,8 @@
 """The single place where a remote command is executed.
 
-The SSH account keeps all its rights on the target. Only `SSH.text` and `SSH.resolve` reach a host, only with a
-`Rendered` script (a `Script` constant of this package whose variable parts went through `Script.render`), and only
-after policy.check_host accepted the host.
+The SSH account keeps all its rights on the target. Only `SSH.text`, `SSH.read`, `SSH.resolve` and `SSH.resolve_all`
+reach a host, only with a `Rendered` script (a `Script` constant of this package whose variable parts went through
+`Script.render`), and only after policy.check_host accepted the host.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from typing import Iterable
 from servergate import policy
 from servergate.config import Config
 from servergate.inventory import Inventory, Runner
-from servergate.output import MAX_OUTPUT, NotFound, Refused, clip, failure, redact, redact_documents
+from servergate.output import MAX_OUTPUT, Failed, NotFound, Refused, clip, failure, redact, redact_documents
 from servergate.script import Rendered, Script
 
 # Admin binaries live in /usr/sbin, which is not on a non-root PATH on Debian. C locale: stable messages.
@@ -53,6 +53,15 @@ class SSH:
         if rc == 0 and documents:
             return clip(redact_documents(out, documents), limit)
         return clip(redact(out if rc == 0 else failure(rc, out)), limit)
+
+    def read(self, host: str, script: Rendered, limit: int = MAX_OUTPUT) -> str:
+        """Run a script whose output the tool parses: redacted and clipped at `limit`, as by `text`. A failure is raised
+        as `Failed`, whose text is the reply `text` would return, never returned: a line the script prints, such as a
+        log line that starts with `exit `, cannot pass for one."""
+        rc, out = self._run(host, script)
+        if rc != 0:
+            raise Failed(clip(redact(failure(rc, out))))
+        return clip(redact(out), limit)
 
     def resolve(self, host: str, path: str) -> str:
         """Where `path` leads on the target, '..' and symbolic links resolved. The output never reaches the agent."""
