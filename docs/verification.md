@@ -196,6 +196,20 @@ Not run: any host (no script text changed); the eight POSIX `sh` tests (CI only)
 
 Not run: any host (no script text changed); the eight POSIX `sh` tests (CI only).
 
+### Refactoring lot 6: tests that mirror the modules, branch `refactor/node-foundations`, 8 December 2026
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `pytest --collect-only`, the test ids without their file, before and after the split                  | 647 and 647, identical                                                                              |
+| The sample outputs loaded from `tests/samples/`, against the constants of the previous `conftest.py`  | Identical                                                                                           |
+| `uv run pytest`, `mcp` 2.3.0 (the lock)                                                               | 640 passed, 8 skipped (the POSIX `sh` tests, skipped on Windows by design)                          |
+| `uv run --with "mcp>=1.30,<2" pytest`                                                                 | `mcp` 1.x: 640 passed, 8 skipped                                                                    |
+| `uvx ruff check --select F,E9 src tests`, `uv lock --check`                                           | No finding; lock up to date                                                                         |
+| The template of every `Script` constant, collected as by the write tripwire, before and after         | 47 templates, identical                                                                             |
+| `test_every_script_parses_under_sh`, Git Bash `sh`                                                    | 47 scripts parsed, none run                                                                         |
+
+Not run: any host (no package code changed); the eight POSIX `sh` tests (CI only).
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.

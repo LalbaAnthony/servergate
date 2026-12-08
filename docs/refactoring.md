@@ -1,6 +1,6 @@
 # Refactoring plan
 
-Status: proposed on 8 December 2026. Lots 1 to 5 done on `refactor/node-foundations`, not merged; lot 6 not started. Scope: the code that grew with the Node.js tools of 0.2.0, so that the next tools land on a sound base.
+Status: proposed on 8 December 2026. Lots 1 to 6 done on `refactor/node-foundations`, not merged. Scope: the code that grew with the Node.js tools of 0.2.0, so that the next tools land on a sound base.
 
 Every lot keeps the behaviour. The text of every `Script` stays the same, so the audit log and the write tripwire do not move; the `REFUSED`, `NOT FOUND` and `exit N` replies stay identical to the character; the offline tests pass at each commit. A lot that would change a remote script is out of scope.
 
@@ -22,7 +22,7 @@ The review that led to this plan found four bugs, fixed on `develop` before any 
 5. **`webconfig.py` serves as a general library** (fixed by lot 4). `nodeconfig.py` borrows `Line`, `config_lines`, `HEADER`, `GREP_LINE`, `apache_words`, `DeclaredLog`, `declared_log`, `log_path` and `address_key` from it. Splitting an output into `@@` sections is written twice (`webconfig.parse` and `nodeconfig.section_lines`), and `SECTION` is defined in both.
 6. **Declared files are typed by strings** (fixed by lot 5). `Wanted.kind` is `"app"`, `"pm2"` or `"docroot"`, `fetch` dispatches on it with `if`/`elif`, and `declared` is a `dict[str, set[str]]` keyed by the same strings. In `policy.py`, `_check_declared_file` and `check_per_directory_file` are the same check with two messages.
 7. **Small duplicates.** `bounded` is defined in `tools/files.py` and `tools/node.py`; `MAX_SINCE_MINUTES` and `SCAN_LINES` in both; `MAX_TAIL_LINES` and `MAX_LINES` are the same 2000 (all fixed by lot 2, in `tools/reading.py`). `webconfig.file_of` repeats `Setting.file` (fixed by lot 4: `Setting.file` calls `confparse.file_of`).
-8. **Tests do not mirror the modules.** `tests/test_tools.py` holds about 800 lines for every tool module, while each other module has its own test file. `tests/conftest.py` carries about 460 lines, most of them sample outputs. `FakeHost.batch` finds its marker by position in the script text (`words.index("printf", 3) + 2`), so any edit of `RESOLVE_ALL` or `READ_FILES` breaks it.
+8. **Tests do not mirror the modules** (fixed by lot 6). `tests/test_tools.py` holds about 800 lines for every tool module, while each other module has its own test file. `tests/conftest.py` carries about 460 lines, most of them sample outputs. `FakeHost.batch` finds its marker by position in the script text (`words.index("printf", 3) + 2`), so any edit of `RESOLVE_ALL` or `READ_FILES` breaks it.
 
 ## Lots
 
@@ -72,6 +72,8 @@ Done on `refactor/node-foundations`, 8 December 2026. No script changed: the 47 
 - In `policy.py`, a table from each kind to its file names, label and refusal message, and one `check_declared_file(kind, ...)` in place of `check_app_file`, `check_pm2_file`, `check_per_directory_file` and `_check_declared_file`. The messages stay identical to the character; the checklist of [security.md](security.md) applies.
 
 ### Lot 6: tests that mirror the modules
+
+Done on `refactor/node-foundations`, 8 December 2026. No code of the package changed. The 647 tests collected before the split are collected after it under the same names, and one test was added in `test_hosts.py`: `SSH.resolve_all` sends paths holding a quote, a space or `$(...)` as one value, which `FakeHost` reads back whole. Beyond the plan, the tests about every tool (the parameters, the schemas, a script for every choice, the reply of a failed parsed read) went to `tests/test_server.py`, next to the tool list of the server; `section`, `FAILURE` and `FAILED_REPLY` moved to `conftest.py`, shared by several files. `tools/hosts.py` has no file of its own: `list_hosts` is tested in `test_hosts.py`, and the checks of `OVERVIEW` are script checks, in `test_scripts.py`. `test_paths.py` keeps its name: it covers the path rule of the file tools (`declared.readable`), across `list_dir`, `read_config_or_log` and `log_summary`. The files of the Node.js host are one JSON document, `tests/samples/node_files.json`, not a tree: a `package.json` in the repository would be taken for a manifest by dependency scanners. `FakeHost` answers a script that matches neither batch template as an unknown command; it used to read any script starting with `printf '%s\n' ` as a batch.
 
 - Split `tests/test_tools.py` into one file per tool module, and a `tests/test_scripts.py` for the write tripwire, the `node` and `pm2` confinement and the scripts run under `sh`.
 - Move the sample outputs of `tests/conftest.py` to `tests/samples/`, read by the fixtures.
