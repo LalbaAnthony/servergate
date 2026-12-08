@@ -1,8 +1,8 @@
 """Websites as the nginx and Apache configuration declares them, joined to the PHP that serves each one, and the
 PHP settings a website really runs with.
 
-One call reads the active lines of the web server, PHP ini and PHP-FPM files: the same files as web_server_config and
-php_ini. webconfig.py joins them on this machine. php_effective also reads the .user.ini, or the php_value lines of
+One call reads the active lines of the web server, PHP ini and PHP-FPM files (declared.CONFIGURATION): the same
+files as web_server_config and php_ini. webconfig.py joins them on this machine. php_effective also reads the .user.ini, or the php_value lines of
 the .htaccess, directly inside the docroot that the configuration declares for the site
 (policy.check_per_directory_file).
 """
@@ -13,16 +13,8 @@ import posixpath
 from servergate import policy, webconfig
 from servergate.output import MAX_OUTPUT, Failed, NotFound, clip
 from servergate.script import Script
-from servergate.tools.active_lines import active_lines
-from servergate.tools.php import PHP_SITE_FILES
+from servergate.tools.declared import web_configuration
 from servergate.tools.registry import Context, tool
-from servergate.tools.web_server import APACHE_FILES, APACHE_MODULES, NGINX_FILES, NO_APACHE, NO_NGINX
-
-CONFIGURATION = Script(
-    f"echo '{webconfig.SECTION}nginx'; " + active_lines(NGINX_FILES, NO_NGINX) + "; "
-    f"echo '{webconfig.SECTION}apache'; " + APACHE_MODULES + active_lines(APACHE_FILES, NO_APACHE) + "; "
-    f"echo '{webconfig.SECTION}php'; "
-    + active_lines(PHP_SITE_FILES, "no readable PHP ini or PHP-FPM file on this host"))
 
 # What PHP may take settings from in a docroot: the active lines of .user.ini, the php_value and php_flag lines of
 # .htaccess. `[ $? -le 1 ]` keeps "no line" (1) a success and a read error (2) a failure.
@@ -42,7 +34,7 @@ def sites(ctx: Context, host: str) -> str:
     cPanel), proxies, redirects, access and error logs, certificate; then the PHP-FPM pools no site points to, and
     the PHP-FPM logs. Call it after host_overview, before reading a site's logs or settings; node_apps tells which
     Node.js application answers a proxy. Include files are listed, not followed."""
-    configuration = webconfig.parse(ctx.ssh.read(host, CONFIGURATION.render()))
+    configuration = web_configuration(ctx, host)
     if not configuration.web_server_read:
         raise NotFound("no readable nginx or Apache configuration on this host")
     return clip(webconfig.describe_sites(configuration))
@@ -56,7 +48,7 @@ def php_effective(ctx: Context, host: str, site: str, directive: str = "") -> st
     then the .user.ini (PHP-FPM) or .htaccess (mod_php) at the root of the docroot. With `directive`, an exact
     name such as "memory_limit": every line that sets it and the one that wins. Without: every directive these
     files set, with the value that wins. Prefer it to php_ini, which lists the lines of every PHP version."""
-    configuration = webconfig.parse(ctx.ssh.read(host, CONFIGURATION.render()))
+    configuration = web_configuration(ctx, host)
     matched = configuration.find(site)
     if not matched:
         raise NotFound(f"no site named {site!r} in the nginx or Apache configuration; call sites for the names")

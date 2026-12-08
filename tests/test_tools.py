@@ -21,14 +21,16 @@ from servergate.config import Config
 from servergate.script import Script
 from servergate.server import INSTRUCTIONS, create_server
 from servergate.ssh import RESOLVE_ALL
-from servergate.tools import node, registered
+from servergate.tools import declared, node, registered
 from servergate.tools.active_lines import active_lines
-from servergate.tools.files import GZIP, READ_RANGE, SCAN_FILE
+from servergate.tools.declared import CONFIGURATION, LOG_SOURCES, READ_FILES
+from servergate.tools.files import GZIP, READ_RANGE
 from servergate.tools.hosts import OVERVIEW
 from servergate.tools.logs import LOG_FILES
-from servergate.tools.node import DISCOVERY, JOURNAL, LOG_SOURCES, NODE_UNITS, PM2_STATUS, READ_FILES, RUNTIME
+from servergate.tools.node import DISCOVERY, JOURNAL, NODE_UNITS, PM2_STATUS, RUNTIME
 from servergate.tools.php import PHP_INI
-from servergate.tools.sites import CONFIGURATION, PER_DIRECTORY
+from servergate.tools.reading import SCAN_FILE
+from servergate.tools.sites import PER_DIRECTORY
 from servergate.tools.web_server import WEB_SERVER
 
 posix_sh = pytest.mark.skipif(sys.platform == "win32", reason="runs the remote scripts under a local POSIX sh")
@@ -58,16 +60,16 @@ def test_every_script_is_collected():
                      "servergate.tools.files.LIST_DIR", "servergate.tools.files.SEARCH_FILE",
                      "servergate.tools.files.TAIL_FILE", "servergate.tools.wordpress.WP_CLI['plugin list']",
                      "servergate.tools.system.SYSTEM['disk']", "servergate.tools.php.PHP_INI['fpm']",
-                     "servergate.tools.web_server.WEB_SERVER['apache']", "servergate.tools.sites.CONFIGURATION",
+                     "servergate.tools.web_server.WEB_SERVER['apache']", "servergate.tools.declared.CONFIGURATION",
                      "servergate.tools.sites.PER_DIRECTORY['.user.ini']",
                      "servergate.tools.sites.PER_DIRECTORY['.htaccess']", "servergate.tools.files.SEARCH_CONTEXT",
-                     "servergate.tools.files.READ_RANGE", "servergate.tools.files.SCAN_FILE",
+                     "servergate.tools.files.READ_RANGE", "servergate.tools.reading.SCAN_FILE",
                      "servergate.tools.files.GZIP['tail']", "servergate.tools.files.GZIP['search']",
                      "servergate.tools.files.GZIP['context']", "servergate.tools.files.GZIP['range']",
-                     "servergate.tools.files.GZIP['scan']", "servergate.tools.logs.LOG_FILES",
+                     "servergate.tools.reading.SCAN_GZIP", "servergate.tools.logs.LOG_FILES",
                      "servergate.ssh.RESOLVE_ALL", "servergate.tools.node.DISCOVERY", "servergate.tools.node.RUNTIME",
-                     "servergate.tools.node.NODE_UNITS", "servergate.tools.node.LOG_SOURCES",
-                     "servergate.tools.node.READ_FILES", "servergate.tools.node.PM2_STATUS",
+                     "servergate.tools.node.NODE_UNITS", "servergate.tools.declared.LOG_SOURCES",
+                     "servergate.tools.declared.READ_FILES", "servergate.tools.node.PM2_STATUS",
                      "servergate.tools.node.JOURNAL[('system', True)]", "servergate.tools.node.JOURNAL[('user', False)]"):
         assert expected in names, expected
 
@@ -825,7 +827,7 @@ def test_batch_scripts_run_under_posix_sh(tmp_path):
     resolved = run_sh(RESOLVE_ALL.render(paths=f"{tmp_path}/link\n{tmp_path}/missing/x", marker="@@m").text)
     assert resolved.splitlines() == [f"@@m {tmp_path}/link", os.path.realpath(real), f"@@m {tmp_path}/missing/x"]
     paths = "\n".join([f"{real}/package.json", f"{real}/public/.htaccess", f"{real}/public", f"{real}/absent"])
-    read = node.documents(run_sh(READ_FILES.render(paths=paths, marker="@@m").text), "@@m")
+    read = declared.documents(run_sh(READ_FILES.render(paths=paths, marker="@@m").text), "@@m")
     assert [(header.split(" ", 1)[1], body) for header, body in read] == [
         (f"{real}/package.json", '{"name": "a"}\n'), (f"{real}/public/.htaccess", "2:PassengerAppRoot /srv/a\n"),
         (f"{real}/public", ""), (f"{real}/absent", "")]

@@ -5,22 +5,21 @@ Nothing here runs npm, npx, yarn or an application. `node -v` runs only for a bi
 owns, NODE_OPTIONS cleared. The pm2 command line runs only in pm2_status, enabled by SERVERGATE_PM2_STATUS=1, and
 only against a daemon of the login user that answers.
 
-Files are read in two steps, both in one connection whatever their number: every directory and file is resolved on
-the host (SSH.resolve_all), policy.py checks each resolved file against the directory the host declares, then only
-the accepted files are read. A unit file, a PM2 dump or a package.json is never a path the agent names.
+The files the host declares (unit files, PM2 dumps, package.json) are read by declared.fetch, never by a path the
+agent names.
 """
 from __future__ import annotations
 
-import posixpath
 from dataclasses import dataclass
 
 from servergate import logparse, nodeconfig, policy, webconfig
 from servergate.config import Config
 from servergate.nodeconfig import Discovery, File, Wanted
-from servergate.output import Failed, NotFound, Refused, clip
+from servergate.output import Failed, NotFound, clip
 from servergate.script import Script
 from servergate.ssh import new_marker
-from servergate.tools import sites
+from servergate.tools.declared import PM2_HOMES, UNITS, documents, fetch, web_configuration_if_readable
+from servergate.tools.reading import MAX_LINES, MAX_SINCE_MINUTES, SCAN_LINES, bounded
 from servergate.tools.registry import Context, tool
 
 # Braces of shell parameter expansions are doubled: the templates go through str.format (script.py).
@@ -29,26 +28,6 @@ PROCESSES = (
     "echo '@@ cgroups'; grep -H -m 1 -E '^0::|name=systemd' /proc/[0-9]*/cgroup 2>/dev/null; "
     "echo '@@ links'; ls -l /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null; "
     "echo '@@ listening'; ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null; ss -xlp 2>/dev/null; ")
-
-# Services whose ExecStart names node, npm, npx, yarn, pnpm or pm2: unit files, the first of a name winning in
-# systemd's order (/etc, /run, /lib), then the drop-ins of those units, or of others when a drop-in names node.
-UNIT_MATCH = ("grep -q -i -e 'ExecStart.*node' -e 'ExecStart.*npm' -e 'ExecStart.*npx' -e 'ExecStart.*yarn' "
-              "-e 'ExecStart.*pnpm' -e 'ExecStart.*pm2' -- \"$f\"")
-UNIT_LINES = "grep -H -n -v -E '^[[:space:]]*(;|#|$)' -- \"$f\""
-UNIT_FILES = ("/etc/systemd/system/*.service /run/systemd/system/*.service /lib/systemd/system/*.service "
-              "/usr/lib/systemd/system/*.service /etc/systemd/user/*.service \"$HOME\"/.config/systemd/user/*.service "
-              "/home/*/.config/systemd/user/*.service")
-UNIT_DROPINS = ("/etc/systemd/system/*.service.d/*.conf /run/systemd/system/*.service.d/*.conf "
-                "\"$HOME\"/.config/systemd/user/*.service.d/*.conf /home/*/.config/systemd/user/*.service.d/*.conf")
-UNITS = (
-    "echo '@@ units'; s=' '; m=' '; "
-    "for f in " + UNIT_FILES + "; do [ -f \"$f\" ] && [ -r \"$f\" ] || continue; "
-    "case \"$f\" in */systemd/user/*) k=$f;; *) k=${{f##*/}};; esac; "
-    "case \"$s\" in *\" $k \"*) continue;; esac; s=\"$s$k \"; "
-    + UNIT_MATCH + " || continue; m=\"$m$k \"; " + UNIT_LINES + "; done; "
-    "for f in " + UNIT_DROPINS + "; do [ -f \"$f\" ] && [ -r \"$f\" ] || continue; "
-    "d=${{f%/*}}; u=${{d%.d}}; case \"$f\" in */systemd/user/*) k=$u;; *) k=${{u##*/}};; esac; "
-    "case \"$m\" in *\" $k \"*) ;; *) " + UNIT_MATCH + " || continue;; esac; " + UNIT_LINES + "; done; ")
 
 # Node.js installations: the login PATH, the distribution, n, nvm, volta, fnm, asdf, Plesk, CloudLinux, cPanel.
 # `-v` runs only when the binary and its directory belong to root or to the login user; the global packages of each
@@ -77,24 +56,10 @@ RUNTIMES = (
     "[ \"$p\" = /usr ] && " + VERSION_LINE + "/usr/local/lib/node_modules/*/package.json "
     "/usr/local/lib/node_modules/@*/*/package.json 2>/dev/null; done; ")
 
-# PM2 homes: those of the running daemons (their process title), and the .pm2 directories of the usual homes.
-PM2_HOMES = (
-    "echo '@@ pm2'; ps -eo args= 2>/dev/null | sed -n 's/^PM2 v[0-9.]*: God Daemon (\\(.*\\))$/daemon \\1/p'; "
-    "for h in \"$HOME\"/.pm2 /home/*/.pm2 /root/.pm2 /var/www/*/.pm2 /var/www/vhosts/*/.pm2 /srv/*/.pm2 /opt/*/.pm2; "
-    "do [ -d \"$h\" ] && echo \"home $h\"; done; ")
-
+# UNITS and PM2_HOMES: the systemd units and PM2 homes of declared.py, which `logs` reads too.
 DISCOVERY = Script(PROCESSES + UNITS + RUNTIMES + PM2_HOMES + "true")
 RUNTIME = Script(RUNTIMES + "true")
 NODE_UNITS = Script(UNITS + "true")
-LOG_SOURCES = Script(UNITS + PM2_HOMES + "true")
-
-# The files policy.py accepted, one path per line, each after a line `<marker> <last write> <path>`: the Passenger
-# lines of a .htaccess, the first 256 KiB of the others. A path that is not a regular file is not opened.
-READ_FILES = Script(
-    "printf '%s\\n' {paths} | while IFS= read -r p; do "
-    "printf '%s %s %s\\n' {marker} \"$(stat -c %Y -- \"$p\" 2>/dev/null)\" \"$p\"; [ -f \"$p\" ] || continue; "
-    "case \"$p\" in */.htaccess) grep -n -i -E '^[[:space:]]*Passenger' -- \"$p\";; "
-    "*) head -c 262144 -- \"$p\"; echo;; esac; done; true")
 
 # The journal of one unit: system services, or user services (`systemctl --user`). The server's clock first.
 JOURNAL = {
@@ -125,70 +90,6 @@ PM2_STATUS = Script(
     "b=$(readlink \"/proc/$p/exe\"); PATH=\"${{b%/*}}:$PATH\" PM2_HOME=\"$h\" NODE_OPTIONS= pm2 jlist 2>&1; "
     "done; true")
 
-MAX_LINES = 2000
-MAX_SINCE_MINUTES = 7 * 24 * 60
-SCAN_LINES = 20_000
-
-
-# -- reading the files the host declares ------------------------------------------------------------------------
-
-def documents(text: str, marker: str) -> list[tuple[str, str]]:
-    """(header, body) of each document printed after a line `<marker> <header>`."""
-    found: list[tuple[str, str]] = []
-    header: str | None = None
-    body: list[str] = []
-    for line in text.splitlines(keepends=True):
-        if line.startswith(marker + " "):
-            if header is not None:
-                found.append((header, "".join(body)))
-            header, body = line[len(marker) + 1:].rstrip("\n"), []
-        elif header is not None:
-            body.append(line)
-    if header is not None:
-        found.append((header, "".join(body)))
-    return found
-
-
-def fetch(ctx: Context, host: str, wanted: list[Wanted], declared: dict[str, set[str]]) -> dict[Wanted, File]:
-    """Read the wanted files in two connections: resolve every directory and file, check each file with policy.py
-    against `declared` (kind -> the directories the host's configuration declares), read the accepted ones."""
-    results: dict[Wanted, File] = {}
-    if not wanted:
-        return results
-    paths = {item: posixpath.join(item.directory, item.name) for item in wanted}
-    resolved = ctx.ssh.resolve_all(host, [*(item.directory for item in wanted), *paths.values()])
-    accepted: dict[str, list[Wanted]] = {}
-    for item in wanted:
-        real_directory, real = resolved.get(item.directory), resolved.get(paths[item])
-        if real_directory is None or real is None:
-            results[item] = File(paths[item])
-            continue
-        try:
-            if item.kind == "app":
-                policy.check_app_file(declared.get("app", set()), item.directory, real_directory, item.name, real)
-            elif item.kind == "pm2":
-                policy.check_pm2_file(declared.get("pm2", set()), item.directory, real_directory, item.name, real)
-            else:
-                policy.check_per_directory_file(declared.get("docroot", set()), item.directory, real_directory,
-                                                item.name, real)
-        except Refused as refusal:
-            results[item] = File(real, note=str(refusal))
-            continue
-        accepted.setdefault(real, []).append(item)
-    if not accepted:
-        return results
-    marker = new_marker()
-    try:
-        text = ctx.ssh.read(host, READ_FILES.render(paths="\n".join(accepted), marker=marker), documents=marker)
-    except Failed as failure:   # each accepted file says why it was not read
-        failed = " ".join(str(failure).splitlines()[:2])
-        return {**results, **{item: File(real, note=failed) for real, items in accepted.items() for item in items}}
-    for header, body in documents(text, marker):
-        written, _, path = header.partition(" ")
-        for item in accepted.get(path, []):
-            results[item] = File(path, body if written.isdigit() else None, int(written) if written.isdigit() else None)
-    return results
-
 
 @dataclass
 class NodeHost:
@@ -201,11 +102,7 @@ def inspect(ctx: Context, host: str) -> NodeHost:
     """Everything node_apps joins. A failed discovery raises Failed; without the web configuration, no site is
     joined."""
     found = nodeconfig.parse_discovery(ctx.ssh.read(host, DISCOVERY.render()))
-    configuration: webconfig.Configuration | None
-    try:
-        configuration = webconfig.parse(ctx.ssh.read(host, sites.CONFIGURATION.render()))
-    except Failed:
-        configuration = None
+    configuration = web_configuration_if_readable(ctx, host)
     roots = nodeconfig.app_roots(found, configuration)
     declared = {"app": set(roots), "pm2": set(found.pm2_homes),
                 "docroot": configuration.docroots() if configuration else set()}
@@ -216,31 +113,6 @@ def inspect(ctx: Context, host: str) -> NodeHost:
         declared["app"] |= set(later)
         files.update(fetch(ctx, host, nodeconfig.wanted_app_files(later), declared))
     return NodeHost(found, configuration, files)
-
-
-@dataclass
-class NodeLogs:
-    logs: list[webconfig.DeclaredLog]
-    journal_units: list[str]
-
-
-def log_sources(ctx: Context, host: str) -> NodeLogs:
-    """The log files the Node.js applications declare (systemd units, PM2 dumps) and the units that log to the
-    journal: for `logs`, and for the rule that lets a declared log outside the readable roots be read."""
-    try:
-        text = ctx.ssh.read(host, LOG_SOURCES.render())
-    except Failed:   # units and PM2 homes that cannot be read declare nothing
-        return NodeLogs([], [])
-    found = nodeconfig.parse_discovery(text)
-    if found.pm2_homes:
-        files = fetch(ctx, host, nodeconfig.wanted_dumps(found), {"pm2": set(found.pm2_homes)})
-        nodeconfig.read_dumps(found, files)
-    journal = [nodeconfig.journal_name(unit.name) for unit in found.node_units() if nodeconfig.logs_to_journal(unit)]
-    return NodeLogs(nodeconfig.declared_logs(found), journal)
-
-
-def bounded(value: int, low: int, high: int) -> int:
-    return max(low, min(int(value), high))
 
 
 # -- tools ----------------------------------------------------------------------------------------------------------
@@ -262,7 +134,7 @@ def node_apps(ctx: Context, host: str) -> str:
     addresses, the nginx or Apache sites that send it requests, its logs, and its package.json (engines,
     start script, dependencies), .nvmrc or .node-version. Call it after host_overview."""
     inspected = inspect(ctx, host)
-    apps =nodeconfig.applications(inspected.found, inspected.configuration, inspected.files)
+    apps = nodeconfig.applications(inspected.found, inspected.configuration, inspected.files)
     return clip(nodeconfig.describe_apps(inspected.found, apps, inspected.configuration))
 
 

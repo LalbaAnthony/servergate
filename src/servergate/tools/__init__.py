@@ -1,11 +1,15 @@
 """The MCP tools. Each one is a business question with closed parameters; none accepts a command.
 
-One module per family of tools. Rules for every module of this package (docs/security.md has the checklist):
+One module per family of tools. What several of them read lives in two modules without tools: declared.py (the
+configuration, units, PM2 homes and files the host declares, the path rule of the file tools) and reading.py (the
+end of a log, the shared bounds). A tool module imports those, never another tool module (tests/test_structure.py).
+
+Rules for every module of this package (docs/security.md has the checklist):
 - every remote script is a module-level `Script` constant;
 - a variable part is a Literal choosing among constants, or a value given to `Script.render` (a bounded int,
   or a str that it quotes);
 - a path is resolved on the target, then checked, and only the resolved path is read;
-- every output goes through `SSH.text` (redaction, clipping, audit).
+- every output goes through `SSH.text`, or `SSH.read` for an output the tool parses (redaction, clipping, audit).
 
 Importing this package registers every tool, in the order of the imports below.
 """

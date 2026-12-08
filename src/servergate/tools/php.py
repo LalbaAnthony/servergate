@@ -6,6 +6,7 @@ from typing import Literal
 from servergate.output import keep
 from servergate.script import Script
 from servergate.tools.active_lines import active_lines
+from servergate.tools.declared import PHP_INI_FILES
 from servergate.tools.registry import Context, tool
 
 PhpCliQuery = Literal["version", "modules", "ini_files", "info"]
@@ -14,16 +15,9 @@ Sapi = Literal["fpm", "apache", "cli"]
 PHP_CLI = {"version": Script("php -v"), "modules": Script("php -m"), "ini_files": Script("php --ini"),
            "info": Script("php -i")}
 
-PHP_INI_FILES = {
-    "cli": "/etc/php/*/cli/php.ini /etc/php/*/cli/conf.d/*.ini /etc/php.ini /etc/php.d/*.ini",
-    "apache": "/etc/php/*/apache2/php.ini /etc/php/*/apache2/conf.d/*.ini /etc/php.ini /etc/php.d/*.ini",
-    "fpm": ("/etc/php/*/fpm/php.ini /etc/php/*/fpm/conf.d/*.ini /etc/php/*/fpm/php-fpm.conf "
-            "/etc/php/*/fpm/pool.d/*.conf /etc/php.ini /etc/php.d/*.ini /etc/php-fpm.conf /etc/php-fpm.d/*.conf"),
-}
+# The files of declared.CONFIGURATION, which `sites` reads in one call with the web server files.
 PHP_INI = {sapi: Script(active_lines(files, f"no readable PHP {sapi} ini file on this host"))
            for sapi, files in PHP_INI_FILES.items()}
-# The files of the SAPIs a website runs under, without repeats: what tools/sites.py reads.
-PHP_SITE_FILES = " ".join(dict.fromkeys(f"{PHP_INI_FILES['fpm']} {PHP_INI_FILES['apache']}".split()))
 
 
 @tool

@@ -10,7 +10,7 @@ from servergate.inventory import HostInfo, Inventory, ssh_config_aliases
 from servergate.output import MAX_OUTPUT, Failed, clip
 from servergate.script import Script
 from servergate.ssh import PREAMBLE
-from servergate.tools.node import READ_FILES
+from servergate.tools.declared import READ_FILES
 
 
 def test_no_host_is_reachable_until_one_is_configured(make_tools, host):

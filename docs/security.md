@@ -39,7 +39,7 @@ So every line that builds a remote command is security code. A defect there beco
 ## Checklist for adding or changing a tool
 
 - [ ] The tool is a function decorated with `@tool` in a module of `src/servergate/tools/`; an opt-in tool passes `enabled=`.
-- [ ] The script is a module-level `Script` constant of that module. Its variable parts follow invariant 3.
+- [ ] The script is a module-level `Script` constant of that module, or of `tools/declared.py` or `tools/reading.py` when several tool modules run it. Its variable parts follow invariant 3.
 - [ ] A refusal is a `policy.py` rule that raises `Refused`, not a string built in the tool.
 - [ ] You read the manual page of every command and option: none writes, deletes, or runs another program.
 - [ ] You checked wrappers too. `nginx -T` opens its pid file. Debian's `apache2ctl` creates run and lock directories before any sub-command. Reading the configuration files directly avoids both.

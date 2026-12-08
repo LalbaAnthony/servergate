@@ -60,6 +60,39 @@ def test_a_failure_is_never_read_from_the_text():
         assert not tested, f"{path}:{tested}: a failure read from the text; read the output with SSH.read"
 
 
+def declares_tools(tree: ast.Module) -> bool:
+    return any(isinstance(node, ast.FunctionDef) and any(
+        (isinstance(decorator, ast.Name) and decorator.id == "tool")
+        or (isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Name) and decorator.func.id == "tool")
+        for decorator in node.decorator_list) for node in ast.walk(tree))
+
+
+def imported_tools_modules(tree: ast.Module) -> set[str]:
+    """The modules of servergate.tools that `tree` imports, as paths: tools/node.py."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "servergate.tools":
+            found |= {f"tools/{alias.name}.py" for alias in node.names}
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("servergate.tools."):
+            found.add("tools/" + node.module.split(".")[2] + ".py")
+        elif isinstance(node, ast.Import):
+            found |= {"tools/" + alias.name.split(".")[2] + ".py" for alias in node.names
+                      if alias.name.startswith("servergate.tools.")}
+    return found
+
+
+def test_tool_modules_never_import_one_another():
+    """What several tools read lives in a module without tools (tools/declared.py, tools/reading.py): a tool module
+    imports those, never another tool module, and a module without tools never imports a tool module."""
+    trees = modules()
+    tool_modules = {path for path, tree in trees.items() if path.startswith("tools/") and declares_tools(tree)}
+    assert {"tools/sites.py", "tools/node.py", "tools/files.py", "tools/logs.py"} <= tool_modules
+    for path, tree in trees.items():
+        if path.startswith("tools/") and path != "tools/__init__.py":
+            imported = imported_tools_modules(tree) & tool_modules
+            assert not imported, f"{path} imports the tool modules {sorted(imported)}"
+
+
 def test_raw_remote_output_stays_inside_ssh():
     """Outside ssh.py, a host is reached through SSH.text (filtered output) or SSH.resolve (a path) only."""
     for path, tree in modules().items():

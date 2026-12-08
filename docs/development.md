@@ -53,7 +53,7 @@ Use a host you are allowed to inspect, preferably a staging one. Record the outc
 
 ## Adding a tool
 
-1. Pick the module of `src/servergate/tools/` for the family of the tool, or create one and import it in `tools/__init__.py`, where the import order is the order of the tool list.
+1. Pick the module of `src/servergate/tools/` for the family of the tool, or create one and import it in `tools/__init__.py`, where the import order is the order of the tool list. A tool module never imports another one: what a second tool module needs moves to `tools/declared.py` (what the host declares) or `tools/reading.py` (the end of a log, shared bounds), which hold no tool.
 2. Declare the script as a module-level `Script` constant. A choice is a `Literal` type alias and a dict of `Script`s keyed by its values; a value from the agent is a `{placeholder}` filled by `render()`.
 3. Write the function: `@tool`, first parameter `ctx: Context`, then the parameters the agent sends. Its docstring is what the agent reads: say what it answers and when to prefer another tool. An opt-in tool is `@tool(enabled=...)`, a predicate on the `Config`.
 4. Call `ctx.ssh.text()` for output returned as it is, `ctx.ssh.read()` for an output the tool parses (it raises `Failed`), `ctx.ssh.resolve()` then a `policy` check for a path. Raise `Refused` or `NotFound`; never return their text yourself.

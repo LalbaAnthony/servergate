@@ -3,8 +3,8 @@
 Every test runs with an empty home directory (no ~/.ssh/config) and fails if it starts a real ssh, scp, sftp or
 rsync. The `host` fixture adds the aliases of ALIASES to that home and answers every `ssh` with FakeHost; the tools
 receive it as their runner, and the command line reaches it through `subprocess.run`. Its clock reads
-2026-12-05 10:00:00 +0100 (SERVER_CLOCK). It answers ssh.RESOLVE_ALL and tools.node.READ_FILES from `links`, `missing`
-and `files`, and fails every script that holds a part listed in `failing`. `site_configuration` and `apache_configuration` are what tools.sites.CONFIGURATION prints on a small
+2026-12-05 10:00:00 +0100 (SERVER_CLOCK). It answers ssh.RESOLVE_ALL and tools.declared.READ_FILES from `links`, `missing`
+and `files`, and fails every script that holds a part listed in `failing`. `site_configuration` and `apache_configuration` are what tools.declared.CONFIGURATION prints on a small
 nginx and PHP-FPM host, and on an Apache host with the PHP module. `node_host` plays a Node.js host (NODE_DISCOVERY,
 NODE_CONFIGURATION, NODE_FILES).
 """
@@ -22,15 +22,15 @@ from servergate.config import Config
 from servergate.inventory import Inventory
 from servergate.ssh import PREAMBLE, SSH
 from servergate.tools import Context, registered
+from servergate.tools.declared import CONFIGURATION
 from servergate.tools.node import DISCOVERY
-from servergate.tools.sites import CONFIGURATION
 
 ALIASES = ["acme-preprod", "acme-prod", "acme-root", "other-prod"]
 NETWORK_CLIENTS = {"ssh", "scp", "sftp", "rsync"}
 # What `date '+%s %z'` prints on the fake host: 2026-12-05 10:00:00, UTC+01:00.
 CLOCK_SCRIPT = "date '+%s %z'; "
 SERVER_CLOCK = f"{int(datetime(2026, 12, 5, 10, tzinfo=timezone(timedelta(hours=1))).timestamp())} +0100"
-# Scripts that send a list of paths: ssh.RESOLVE_ALL and tools.node.READ_FILES. Every file they read was last written
+# Scripts that send a list of paths: ssh.RESOLVE_ALL and tools.declared.READ_FILES. Every file they read was last written
 # at FILE_MTIME, 2026-12-04 18:00:00 UTC.
 BATCH_SCRIPT = "printf '%s\\n' "
 FILE_MTIME = int(datetime(2026, 12, 4, 18, tzinfo=timezone.utc).timestamp())
@@ -135,7 +135,7 @@ class FakeHost:
         return 0, "".join(line + "\n" for line in lines)
 
     def batch(self, words: list[str]) -> tuple[int, str]:
-        """ssh.RESOLVE_ALL and tools.node.READ_FILES: one path per line of their first value, each answer after a
+        """ssh.RESOLVE_ALL and tools.declared.READ_FILES: one path per line of their first value, each answer after a
         line that starts with the marker the script carries."""
         paths, marker = words[2].split("\n"), words[words.index("printf", 3) + 2]
         out: list[str] = []

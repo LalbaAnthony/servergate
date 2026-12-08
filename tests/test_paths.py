@@ -5,8 +5,7 @@ import shlex
 import pytest
 from conftest import NODE_CONFIGURATION, NODE_FILES
 
-from servergate.tools.node import LOG_SOURCES
-from servergate.tools.sites import CONFIGURATION
+from servergate.tools.declared import CONFIGURATION, LOG_SOURCES
 
 
 def test_file_under_a_root_is_read(tools, host):

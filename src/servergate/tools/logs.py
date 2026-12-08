@@ -1,8 +1,8 @@
 """Log files: which ones exist, which ones the configuration declares and what writes each, and a summary of the
 end of one. Reading a log is read_config_or_log (tools/files.py), with the same path rule.
 
-`logs` reads the configuration (tools/sites.py) and the log sources of the Node.js applications (tools/node.py:
-systemd units, PM2 dumps), then lists in one call the files under /var/log and the extra roots, and the files of
+`logs` reads the configuration and the log sources of the Node.js applications (tools/declared.py: systemd units,
+PM2 dumps), then lists in one call the files under /var/log and the extra roots, and the files of
 each declared log, current and rotated, wherever the configuration puts them. A declared file outside the readable
 roots is listed only when policy.is_declared_log would let it be read.
 """
@@ -19,9 +19,9 @@ from servergate import logparse, policy, webconfig
 from servergate.config import Config
 from servergate.output import clip
 from servergate.script import Script
-from servergate.tools.files import MAX_SINCE_MINUTES, SCAN_LINES, bounded, readable, scan, scan_notes
+from servergate.tools.declared import node_log_sources, readable, web_configuration
+from servergate.tools.reading import MAX_SINCE_MINUTES, SCAN_LINES, bounded, scan, scan_notes
 from servergate.tools.registry import Context, tool
-from servergate.tools import node, sites
 
 # The server's clock; the regular files of each root, three levels deep, and the directories and files the login
 # user cannot read; then, for each declared log, the files of its resolved directory whose name starts with its own.
@@ -79,8 +79,8 @@ def logs(ctx: Context, host: str) -> str:
     other files under /var/log and the extra roots, most recently written first. Size, last write and rotations for
     each; then the Node.js services that log to the systemd journal. A declared log outside /var/log is readable
     too. Read one with read_config_or_log, summarize it with log_summary, read the journal with journal."""
-    configuration = webconfig.parse(ctx.ssh.read(host, sites.CONFIGURATION.render()))
-    sources = node.log_sources(ctx, host)
+    configuration = web_configuration(ctx, host)
+    sources = node_log_sources(ctx, host)
     declared = webconfig.declared_logs(configuration) + sources.logs
     paths = sorted({log.path for log in declared if log.path})
     roots = (LOG_ROOT,) + tuple(root for root in ctx.config.extra_roots if root != LOG_ROOT)
