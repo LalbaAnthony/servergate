@@ -29,7 +29,7 @@ An MCP server that gives a coding agent typed, scoped access to PHP/WordPress an
 - `src/servergate/commands/`: one module per CLI command (`serve`, `install`, `doctor`, `hosts`); `cli.py` wires them.
 - `tests/`: offline tests, one file per module; `conftest.py` holds the fake host (its clock, small `tail`/`head`/`grep`/`gzip -dc` pipelines, the batched resolution and reads of `tools/node.py`), the offline guard, sample outputs of the configuration read by `sites` and of a Node.js host (`node_host` fixture); `test_structure.py` checks the layout rules below.
 - `.github/workflows/`: `release.flow.yml` runs `tests.inc.yml`, then releases on every push to `main`.
-- `docs/`: install, architecture, security, development, verification.
+- `docs/`: install, architecture, security, development, verification, and `refactoring.md`, the refactoring plan in progress.
 
 ## Invariants
 
