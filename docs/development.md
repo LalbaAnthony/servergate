@@ -42,6 +42,8 @@ All tests in `tests/` are offline. In `conftest.py`, every test runs with an emp
 
 Eight tests run the remote scripts under the local `sh`; they are skipped on Windows. The `sh -n` syntax check of every script runs wherever an `sh` is on `PATH`, Git Bash included.
 
+CI runs the offline tests only on a push to `main` (`release.flow.yml`): a change to a remote script made on Windows runs those eight tests on Linux before it is merged. A change meant to move or rename a `Script` constant without changing its text compares the templates that `test_scripts.all_scripts()` collects, before and after: the audit log and the write tripwire read that text. A change to the text of a script calls for a live check.
+
 ## Live check
 
 `servergate doctor` is the end-to-end test. It starts the server exactly as a repository's `.mcp.json` declares it and speaks MCP to it. Run it through `uvx` from the checkout, the way a repository runs a release.

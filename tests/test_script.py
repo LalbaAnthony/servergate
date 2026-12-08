@@ -1,4 +1,4 @@
-"""`Script.render` is the only way a value enters a remote script, and `SSH.run` takes nothing else."""
+"""`Script.render` is the only way a value enters a remote script, and `SSH` runs nothing else."""
 import pytest
 
 from servergate.config import Config

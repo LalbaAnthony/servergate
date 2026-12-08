@@ -96,6 +96,5 @@ Restart Claude Code in that repository and approve the `servergate` server. Then
 - [docs/security.md](docs/security.md): threat model, invariants, known limits.
 - [docs/development.md](docs/development.md): tests, adding a tool, releasing.
 - [docs/verification.md](docs/verification.md): what was tested, where, and what was not.
-- [docs/refactoring.md](docs/refactoring.md): the refactoring plan in progress.
 
 No license has been chosen yet.

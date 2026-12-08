@@ -50,6 +50,7 @@ Developer machine                                                 Server
 | `tools/<family>.py`     | One module per family of tools (`hosts`, `system`, `php`, `web_server`, `sites`, `node`, `files`, `logs`, `wordpress`) with its `Script`s |
 | `tools/declared.py`     | No tool. What several tools read: the web server and PHP configuration, the systemd units and PM2 homes, the files they name (`fetch`), and `readable()`, the path rule of the file tools |
 | `tools/reading.py`      | No tool. The scan of the end of a log with the server's clock, and the bounds the file, log and journal tools share |
+| `tools/active_lines.py` | No tool. The shell code that prints the active lines of configuration files, for `declared.py`, `php.py` and `web_server.py` |
 | `server.py`             | Builds the MCP server from the tools the configuration enables                                                        |
 | `commands/install.py`   | Merges `.mcp.json`, `.claude/settings.json` and the `CLAUDE.md` section                                               |
 | `commands/doctor.py`    | Minimal MCP client over stdio; starts the server as `.mcp.json` declares it and checks it                             |
@@ -57,7 +58,7 @@ Developer machine                                                 Server
 | `commands/hosts.py`     | Lists the aliases of `~/.ssh/config` with their login                                                                 |
 | `cli.py`                | Wires the commands into `servergate serve`, `install`, `doctor`, `hosts`                                              |
 
-`tests/test_structure.py` keeps the layout honest: a `Script` is never built inside a function (so the write tripwire, which collects module constants, sees every script), only `Script.render()` builds a `Rendered` script, nothing outside `ssh.py` reaches the raw runner, only `ssh.py`, `inventory.py` and `commands/doctor.py` start processes, no tool reads a failure from the text of an output, and no module of `tools/` imports a module that declares tools: what several tools share lives in `declared.py` and `reading.py`.
+`tests/test_structure.py` keeps the layout honest: a `Script` is never built inside a function (so the write tripwire, which collects module constants, sees every script), only `Script.render()` builds a `Rendered` script, nothing outside `ssh.py` reaches the raw runner, only `ssh.py`, `inventory.py` and `commands/doctor.py` start processes, no tool reads a failure from the text of an output, and no module of `tools/` imports a module that declares tools: what several tools share lives in `declared.py`, `reading.py` and `active_lines.py`, which declare none.
 
 ## Tools
 
