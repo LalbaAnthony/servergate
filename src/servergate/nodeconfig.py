@@ -22,7 +22,7 @@ from typing import Any, Iterable
 from servergate import confparse, passenger, pm2, systemd, webconfig
 from servergate.logsource import DeclaredLog, declared_log
 from servergate.pm2 import Pm2App, text_of
-from servergate.policy import APP_FILES, PM2_FILES
+from servergate.policy import APP_FILES, PM2_FILES, DeclaredKind
 from servergate.systemd import Unit
 from servergate.webconfig import Configuration, Site
 
@@ -334,7 +334,7 @@ def parse_pm2(found: Discovery, lines: list[str]) -> None:
 class Wanted:
     """A file to read: `name` directly inside `directory`, which the host declares as a `kind` of directory."""
 
-    kind: str                    # "app" (APP_FILES), "pm2" (PM2_FILES) or "docroot" (.htaccess)
+    kind: DeclaredKind           # "app" (APP_FILES), "pm2" (PM2_FILES) or "docroot" (.htaccess)
     directory: str
     name: str
 

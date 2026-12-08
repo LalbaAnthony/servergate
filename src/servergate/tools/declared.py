@@ -122,7 +122,8 @@ def documents(text: str, marker: str) -> list[tuple[str, str]]:
     return found
 
 
-def fetch(ctx: Context, host: str, wanted: list[Wanted], declared: dict[str, set[str]]) -> dict[Wanted, File]:
+def fetch(ctx: Context, host: str, wanted: list[Wanted],
+          declared: dict[policy.DeclaredKind, set[str]]) -> dict[Wanted, File]:
     """Read the wanted files in two connections: resolve every directory and file, check each file with policy.py
     against `declared` (kind -> the directories the host's configuration declares), read the accepted ones."""
     results: dict[Wanted, File] = {}
@@ -137,13 +138,8 @@ def fetch(ctx: Context, host: str, wanted: list[Wanted], declared: dict[str, set
             results[item] = File(paths[item])
             continue
         try:
-            if item.kind == "app":
-                policy.check_app_file(declared.get("app", set()), item.directory, real_directory, item.name, real)
-            elif item.kind == "pm2":
-                policy.check_pm2_file(declared.get("pm2", set()), item.directory, real_directory, item.name, real)
-            else:
-                policy.check_per_directory_file(declared.get("docroot", set()), item.directory, real_directory,
-                                                item.name, real)
+            policy.check_declared_file(item.kind, declared.get(item.kind, set()), item.directory, real_directory,
+                                       item.name, real)
         except Refused as refusal:
             results[item] = File(real, note=str(refusal))
             continue

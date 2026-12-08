@@ -104,8 +104,9 @@ def inspect(ctx: Context, host: str) -> NodeHost:
     found = nodeconfig.parse_discovery(ctx.ssh.read(host, DISCOVERY.render()))
     configuration = web_configuration_if_readable(ctx, host)
     roots = nodeconfig.app_roots(found, configuration)
-    declared = {"app": set(roots), "pm2": set(found.pm2_homes),
-                "docroot": configuration.docroots() if configuration else set()}
+    declared: dict[policy.DeclaredKind, set[str]] = {
+        "app": set(roots), "pm2": set(found.pm2_homes),
+        "docroot": configuration.docroots() if configuration else set()}
     files = fetch(ctx, host, nodeconfig.wanted_files(found, configuration, roots), declared)
     nodeconfig.read_dumps(found, files)
     later = [root for root in nodeconfig.later_roots(found, configuration, files) if root not in declared["app"]]

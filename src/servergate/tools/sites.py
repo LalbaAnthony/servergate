@@ -4,7 +4,7 @@ PHP settings a website really runs with.
 One call reads the active lines of the web server, PHP ini and PHP-FPM files (declared.CONFIGURATION): the same
 files as web_server_config and php_ini. webconfig.py joins them on this machine. php_effective also reads the .user.ini, or the php_value lines of
 the .htaccess, directly inside the docroot that the configuration declares for the site
-(policy.check_per_directory_file).
+(policy.check_declared_file).
 """
 from __future__ import annotations
 
@@ -98,7 +98,7 @@ def read_per_directory(ctx: Context, host: str, configuration: webconfig.Configu
         real = ctx.ssh.resolve(host, posixpath.join(real_docroot, name))
     except NotFound:
         return webconfig.Layer(f"{posixpath.join(real_docroot, name)}: absent", ()), []
-    policy.check_per_directory_file(configuration.docroots(), docroot, real_docroot, name, real)
+    policy.check_declared_file("docroot", configuration.docroots(), docroot, real_docroot, name, real)
     try:
         text = ctx.ssh.read(host, PER_DIRECTORY[name].render(path=real), limit=MAX_OUTPUT)
     except Failed as failure:

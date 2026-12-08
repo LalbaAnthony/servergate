@@ -1,4 +1,6 @@
 """The rules of policy.py, without a host: host patterns, readable paths, secrets files, docroots."""
+import typing
+
 import pytest
 
 from servergate import policy
@@ -46,18 +48,18 @@ def test_check_readable_says_why():
 
 def test_per_directory_file_only_directly_inside_a_declared_docroot():
     declared = {"/var/www/acme/current/public", "/"}
-    policy.check_per_directory_file(declared, "/var/www/acme/current/public", "/var/www/acme/releases/42/public",
-                                    ".user.ini", "/var/www/acme/releases/42/public/.user.ini")
-    policy.check_per_directory_file(declared, "/", "/", ".htaccess", "/.htaccess")
+    policy.check_declared_file("docroot", declared, "/var/www/acme/current/public", "/var/www/acme/releases/42/public",
+                               ".user.ini", "/var/www/acme/releases/42/public/.user.ini")
+    policy.check_declared_file("docroot", declared, "/", "/", ".htaccess", "/.htaccess")
     with pytest.raises(Refused, match="not a docroot declared"):
-        policy.check_per_directory_file(declared, "/etc", "/etc", ".htaccess", "/etc/.htaccess")
+        policy.check_declared_file("docroot", declared, "/etc", "/etc", ".htaccess", "/etc/.htaccess")
     for name, real in ((".user.ini", "/etc/shadow"), (".user.ini", "/var/www/acme/releases/42/public/sub/.user.ini"),
                        (".user.ini", "/var/www/acme/releases/42/public/.htaccess"),
                        (".env", "/var/www/acme/releases/42/public/.env"),
                        ("wp-config.php", "/var/www/acme/releases/42/public/wp-config.php")):
         with pytest.raises(Refused, match="directly inside the docroot"):
-            policy.check_per_directory_file(declared, "/var/www/acme/current/public",
-                                            "/var/www/acme/releases/42/public", name, real)
+            policy.check_declared_file("docroot", declared, "/var/www/acme/current/public",
+                                       "/var/www/acme/releases/42/public", name, real)
 
 
 def test_check_docroot_needs_a_resolved_configured_docroot():
@@ -113,26 +115,53 @@ def test_pm2_logrotate_rotations_are_rotations(name, readable):
 
 def test_an_application_file_only_directly_inside_a_declared_root():
     declared = {"/srv/acme-api"}
-    policy.check_app_file(declared, "/srv/acme-api", "/srv/releases/7", "package.json", "/srv/releases/7/package.json")
-    policy.check_app_file(declared, "/srv/acme-api", "/srv/acme-api", ".nvmrc", "/srv/acme-api/.nvmrc")
+    policy.check_declared_file("app", declared, "/srv/acme-api", "/srv/releases/7", "package.json",
+                               "/srv/releases/7/package.json")
+    policy.check_declared_file("app", declared, "/srv/acme-api", "/srv/acme-api", ".nvmrc", "/srv/acme-api/.nvmrc")
     with pytest.raises(Refused, match="not an application root declared"):
-        policy.check_app_file(declared, "/etc", "/etc", "package.json", "/etc/package.json")
+        policy.check_declared_file("app", declared, "/etc", "/etc", "package.json", "/etc/package.json")
     for name, real in (("package.json", "/etc/shadow"), ("package.json", "/srv/acme-api/sub/package.json"),
                        ("server.js", "/srv/acme-api/server.js"), (".env", "/srv/acme-api/.env"),
                        ("package.json", "/srv/acme-api/.nvmrc")):
         with pytest.raises(Refused, match="directly inside the application root"):
-            policy.check_app_file(declared, "/srv/acme-api", "/srv/acme-api", name, real)
+            policy.check_declared_file("app", declared, "/srv/acme-api", "/srv/acme-api", name, real)
 
 
 def test_a_pm2_file_only_directly_inside_a_declared_pm2_home():
     declared = {"/home/deploy/.pm2"}
-    policy.check_pm2_file(declared, "/home/deploy/.pm2", "/home/deploy/.pm2", "dump.pm2", "/home/deploy/.pm2/dump.pm2")
+    policy.check_declared_file("pm2", declared, "/home/deploy/.pm2", "/home/deploy/.pm2", "dump.pm2",
+                               "/home/deploy/.pm2/dump.pm2")
     with pytest.raises(Refused, match="not a PM2 home declared"):
-        policy.check_pm2_file(declared, "/root/.pm2", "/root/.pm2", "dump.pm2", "/root/.pm2/dump.pm2")
+        policy.check_declared_file("pm2", declared, "/root/.pm2", "/root/.pm2", "dump.pm2", "/root/.pm2/dump.pm2")
     for name, real in (("dump.pm2", "/root/.pm2/dump.pm2"), ("module_conf.json", "/home/deploy/.pm2/module_conf.json"),
                        ("dump.pm2.bak", "/home/deploy/.pm2/dump.pm2.bak")):
         with pytest.raises(Refused, match="directly inside the PM2 home"):
-            policy.check_pm2_file(declared, "/home/deploy/.pm2", "/home/deploy/.pm2", name, real)
+            policy.check_declared_file("pm2", declared, "/home/deploy/.pm2", "/home/deploy/.pm2", name, real)
+
+
+@pytest.mark.parametrize("kind, directory, name, real, message", [
+    ("app", "/etc", "package.json", "/etc/package.json", "'/etc' is not an application root declared on this host"),
+    ("app", "/srv/acme-api", "server.js", "/srv/acme-api/server.js",
+     "'server.js' of '/srv/acme-api' resolves to '/srv/acme-api/server.js': only package.json, .nvmrc, .node-version "
+     "directly inside the application root are read"),
+    ("pm2", "/root/.pm2", "dump.pm2", "/root/.pm2/dump.pm2", "'/root/.pm2' is not a PM2 home declared on this host"),
+    ("pm2", "/srv/acme-api", "dump.pm2.bak", "/srv/acme-api/dump.pm2.bak",
+     "'dump.pm2.bak' of '/srv/acme-api' resolves to '/srv/acme-api/dump.pm2.bak': only dump.pm2 directly inside the "
+     "PM2 home are read"),
+    ("docroot", "/etc", ".htaccess", "/etc/.htaccess",
+     "'/etc' is not a docroot declared by the web server configuration"),
+    ("docroot", "/srv/acme-api", ".env", "/srv/acme-api/.env",
+     "'.env' of '/srv/acme-api' resolves to '/srv/acme-api/.env': only .user.ini, .htaccess directly inside the "
+     "docroot are read"),
+])
+def test_declared_file_refusals_keep_their_words(kind, directory, name, real, message):
+    with pytest.raises(Refused) as refusal:
+        policy.check_declared_file(kind, {"/srv/acme-api"}, directory, directory, name, real)
+    assert refusal.value.args[0] == message
+
+
+def test_every_declared_kind_has_its_rule():
+    assert set(policy.DECLARED_DIRECTORIES) == set(typing.get_args(policy.DeclaredKind))
 
 
 @pytest.mark.parametrize("unit, template", [

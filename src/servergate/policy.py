@@ -11,7 +11,8 @@ from __future__ import annotations
 import fnmatch
 import posixpath
 import re
-from typing import Iterable
+from dataclasses import dataclass
+from typing import Iterable, Literal
 
 from servergate import command
 from servergate.config import Config
@@ -138,50 +139,56 @@ def check_docroot(config: Config, asked: str, real: str | None) -> None:
 PER_DIRECTORY_FILES = (".user.ini", ".htaccess")
 
 
-def check_per_directory_file(declared: Iterable[str], docroot: str, real_docroot: str, name: str, real: str) -> None:
-    """Raise Refused unless `real`, resolved on the host, is the file `name` of PER_DIRECTORY_FILES directly inside
-    `real_docroot`, the resolved form of `docroot`, and `docroot` is one of the docroots the web server
-    configuration declares (`declared`). The agent never names this path: it comes from the configuration."""
-    if docroot not in declared:
-        raise Refused(f"{docroot!r} is not a docroot declared by the web server configuration")
-    if name not in PER_DIRECTORY_FILES or real != posixpath.join(real_docroot, name) or is_secret_file(real):
-        raise Refused(f"{name!r} of {docroot!r} resolves to {real!r}: only {', '.join(PER_DIRECTORY_FILES)} "
-                      "directly inside the docroot are read")
-
-
 # -- Node.js applications ------------------------------------------------------------------------------------
 
 # The files read in the root directory of a Node.js application, and in a PM2 home. Only these names, only directly
 # inside a directory that the host's own configuration declares: never a path the agent names.
 APP_FILES = ("package.json", ".nvmrc", ".node-version")
 PM2_FILES = ("dump.pm2",)
+
+
+# -- files read in a directory the host declares -------------------------------------------------------------
+
+# What declares a directory in which servergate reads a file the agent never names.
+DeclaredKind = Literal["app", "pm2", "docroot"]
+
+
+@dataclass(frozen=True)
+class DeclaredDirectory:
+    names: tuple[str, ...]       # the only files read, directly inside the directory
+    undeclared: str              # the refusal of a directory the host does not declare, after "'<directory>' is not"
+    label: str                   # the directory in the refusal of a file: "only <names> directly inside <label>"
+
+
+DECLARED_DIRECTORIES: dict[DeclaredKind, DeclaredDirectory] = {
+    # The WorkingDirectory of a systemd unit, the cwd of a PM2 app, a Passenger app root, the working directory of a
+    # running Node.js process.
+    "app": DeclaredDirectory(APP_FILES, "an application root declared on this host", "the application root"),
+    # The home of a running PM2 daemon, the PM2_HOME of a systemd unit, a `.pm2` directory of a home directory.
+    "pm2": DeclaredDirectory(PM2_FILES, "a PM2 home declared on this host", "the PM2 home"),
+    # A docroot that the nginx or Apache configuration declares.
+    "docroot": DeclaredDirectory(PER_DIRECTORY_FILES, "a docroot declared by the web server configuration",
+                                 "the docroot"),
+}
+
+
+def check_declared_file(kind: DeclaredKind, declared: Iterable[str], directory: str, real_directory: str, name: str,
+                        real: str) -> None:
+    """Raise Refused unless `real`, resolved on the host, is the file `name` of the kind's names directly inside
+    `real_directory`, the resolved form of `directory`, and `directory` is one the host declares as that kind
+    (`declared`). The agent never names this path: it comes from the host's own configuration."""
+    rule = DECLARED_DIRECTORIES[kind]
+    if directory not in declared:
+        raise Refused(f"{directory!r} is not {rule.undeclared}")
+    if name not in rule.names or real != posixpath.join(real_directory, name) or is_secret_file(real):
+        raise Refused(f"{name!r} of {directory!r} resolves to {real!r}: only {', '.join(rule.names)} directly inside "
+                      f"{rule.label} are read")
+
+
+# -- journal units -------------------------------------------------------------------------------------------
+
 # A systemd service name, template instances included. No leading '-': never an option.
 UNIT_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9@._:\\-]*\.service$")
-
-
-def check_app_file(declared: Iterable[str], root: str, real_root: str, name: str, real: str) -> None:
-    """Raise Refused unless `real`, resolved on the host, is the file `name` of APP_FILES directly inside
-    `real_root`, the resolved form of `root`, and `root` is an application root that the host declares (`declared`):
-    the WorkingDirectory of a systemd unit, the cwd of a PM2 app, a Passenger app root, the working directory of a
-    running Node.js process."""
-    _check_declared_file(declared, root, real_root, name, real, APP_FILES, "application root")
-
-
-def check_pm2_file(declared: Iterable[str], home: str, real_home: str, name: str, real: str) -> None:
-    """Raise Refused unless `real` is the file `name` of PM2_FILES directly inside the resolved PM2 home `real_home`,
-    and `home` is a PM2 home the host declares (`declared`): the home of a running PM2 daemon, the PM2_HOME of a
-    systemd unit, or a `.pm2` directory of a home directory."""
-    _check_declared_file(declared, home, real_home, name, real, PM2_FILES, "PM2 home")
-
-
-def _check_declared_file(declared: Iterable[str], directory: str, real_directory: str, name: str, real: str,
-                         names: tuple[str, ...], what: str) -> None:
-    if directory not in declared:
-        article = "an" if what[0] in "aeiou" else "a"
-        raise Refused(f"{directory!r} is not {article} {what} declared on this host")
-    if name not in names or real != posixpath.join(real_directory, name) or is_secret_file(real):
-        raise Refused(f"{name!r} of {directory!r} resolves to {real!r}: only {', '.join(names)} directly inside "
-                      f"the {what} are read")
 
 
 def check_journal_unit(units: Iterable[str], unit: str) -> None:
