@@ -40,6 +40,7 @@ GZIP = {
 }
 
 MAX_TAIL_LINES = 2000
+MAX_FROM_LINE = 1_000_000_000   # every int sent to a host is bounded (docs/security.md); no log has this many lines
 MAX_CONTEXT = 20
 MAX_SINCE_MINUTES = 7 * 24 * 60
 SCAN_LINES = 20_000          # lines read to find the lines of a time window, and at most for log_summary
@@ -71,7 +72,7 @@ def read_config_or_log(ctx: Context, host: str, path: str, grep: str = "", tail_
     lines = bounded(tail_lines, 1, MAX_TAIL_LINES)
     around = bounded(context, 0, MAX_CONTEXT)
     if from_line > 0:
-        return read_range(ctx, host, real, int(from_line), lines, grep, around)
+        return read_range(ctx, host, real, bounded(from_line, 1, MAX_FROM_LINE), lines, grep, around)
     if since_minutes > 0:
         return read_since(ctx, host, real, bounded(since_minutes, 1, MAX_SINCE_MINUTES), lines, grep, around)
     if grep and around:

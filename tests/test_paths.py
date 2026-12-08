@@ -190,6 +190,14 @@ def test_from_line_reads_a_numbered_range(tools, host):
     assert tools.read_config_or_log("acme-prod", LOG, from_line=500).startswith("NOT FOUND")
 
 
+@pytest.mark.parametrize("asked, sent", [(1, 1), (10**9, 10**9), (10**9 + 1, 10**9), (10**40, 10**9)])
+def test_from_line_is_bounded(tools, host, asked, sent):
+    host.files[LOG] = LINES
+    assert tools.read_config_or_log("acme-prod", LOG, from_line=asked, tail_lines=1).startswith(
+        "1:" if sent == 1 else f"NOT FOUND: {LOG} has fewer than {sent} lines")
+    assert host.calls[-1] == f"tail -n +{sent} -- {LOG} | head -n 1"
+
+
 def test_from_line_tells_a_line_that_starts_with_exit_from_a_failure(tools, host):
     host.files[LOG] = "starting\nexit 0 from worker 3\nnext line\n"
     assert tools.read_config_or_log("acme-prod", LOG, from_line=2, tail_lines=2) == (
