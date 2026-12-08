@@ -1,0 +1,24 @@
+@@ apache
+# modules in /etc/apache2/mods-enabled: alias.load php8.2.conf php8.2.load proxy_fcgi.load
+/etc/apache2/conf-enabled/php8.3-fpm.conf:2:<IfModule !mod_php8.c>
+/etc/apache2/conf-enabled/php8.3-fpm.conf:3:<IfModule proxy_fcgi_module>
+/etc/apache2/conf-enabled/php8.3-fpm.conf:8:    <FilesMatch ".+\.ph(?:ar|p|tml)$">
+/etc/apache2/conf-enabled/php8.3-fpm.conf:9:        SetHandler "proxy:unix:/run/php/php8.3-fpm.sock|fcgi://localhost"
+/etc/apache2/conf-enabled/php8.3-fpm.conf:10:    </FilesMatch>
+/etc/apache2/conf-enabled/php8.3-fpm.conf:20:</IfModule>
+/etc/apache2/conf-enabled/php8.3-fpm.conf:21:</IfModule>
+/etc/apache2/sites-enabled/shop.conf:1:<VirtualHost *:443>
+/etc/apache2/sites-enabled/shop.conf:2:    ServerName https://shop.acme.example:443
+/etc/apache2/sites-enabled/shop.conf:3:    ServerAlias www.shop.acme.example
+/etc/apache2/sites-enabled/shop.conf:4:    DocumentRoot "/var/www/shop"
+/etc/apache2/sites-enabled/shop.conf:5:    php_admin_value memory_limit 256M
+/etc/apache2/sites-enabled/shop.conf:6:    php_value upload_max_filesize 16M
+/etc/apache2/sites-enabled/shop.conf:7:    ErrorLog ${APACHE_LOG_DIR}/shop-error.log
+/etc/apache2/sites-enabled/shop.conf:8:    CustomLog ${APACHE_LOG_DIR}/shop-access.log combined
+/etc/apache2/sites-enabled/shop.conf:9:    SSLCertificateFile /etc/ssl/certs/shop.crt
+/etc/apache2/sites-enabled/shop.conf:10:</VirtualHost>
+@@ php
+/etc/php/8.2/apache2/php.ini:409:memory_limit = 128M
+/etc/php/8.2/apache2/php.ini:500:upload_max_filesize = 2M
+/etc/php/8.3/fpm/pool.d/www.conf:1:[www]
+/etc/php/8.3/fpm/pool.d/www.conf:3:listen = /run/php/php8.3-fpm.sock

@@ -1,0 +1,79 @@
+@@ processes
+    PID    PPID ELAPSED   RSS USER                             COMMAND
+      1       0  864000 12000 root                             /sbin/init
+    812       1   86400 81920 deploy                           /home/deploy/.nvm/versions/node/v20.11.1/bin/node server.js
+    900       1  172800 61440 deploy                           PM2 v5.3.1: God Daemon (/home/deploy/.pm2)
+    901     900  172800 122880 deploy                          node /srv/acme-web/server.js
+    950     900    3600 51200 deploy                           node /srv/acme-cron/cron.js
+   1200    1100     600 40960 deploy                           npm start
+   1201    1200     600  2048 deploy                           sh -c node index.js
+   1202    1201     600 46080 deploy                           node index.js
+   1500       1   86400 71680 acme                             Passenger NodeApp: /home/acme/nodeapp (production)
+   2000       1   86400 92160 www-data                         node /var/www/other/app.js
+   3000       1   86400 30720 root                             nginx: master process /usr/sbin/nginx
+@@ cgroups
+/proc/1/cgroup:0::/init.scope
+/proc/812/cgroup:0::/system.slice/acme-api.service
+/proc/900/cgroup:0::/system.slice/pm2-deploy.service
+/proc/901/cgroup:0::/system.slice/pm2-deploy.service
+/proc/950/cgroup:0::/system.slice/pm2-deploy.service
+/proc/1200/cgroup:0::/user.slice/user-1000.slice/session-3.scope
+/proc/1201/cgroup:0::/user.slice/user-1000.slice/session-3.scope
+/proc/1202/cgroup:0::/user.slice/user-1000.slice/session-3.scope
+/proc/1500/cgroup:0::/system.slice/apache2.service
+/proc/2000/cgroup:0::/system.slice/other.service
+@@ links
+lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/812/cwd -> /srv/acme-api
+lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/812/exe -> /home/deploy/.nvm/versions/node/v20.11.1/bin/node
+lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/901/cwd -> /srv/acme-web
+lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/950/cwd -> /srv/acme-cron
+lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/1200/cwd -> /home/deploy/scratch
+lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/1202/cwd -> /home/deploy/scratch
+lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/1202/exe -> /usr/bin/node
+@@ listening
+State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
+LISTEN 0      511        127.0.0.1:3000      0.0.0.0:*    users:(("node",pid=812,fd=20))
+LISTEN 0      511        127.0.0.1:3001      0.0.0.0:*    users:(("node",pid=901,fd=21))
+LISTEN 0      511        127.0.0.1:5000      0.0.0.0:*
+LISTEN 0      128          0.0.0.0:22        0.0.0.0:*
+Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process
+u_str LISTEN 0      511    /run/acme/ws.sock 40123            * 0     users:(("node",pid=812,fd=22))
+@@ units
+/etc/systemd/system/acme-api.service:1:[Unit]
+/etc/systemd/system/acme-api.service:2:Description=Acme API
+/etc/systemd/system/acme-api.service:4:[Service]
+/etc/systemd/system/acme-api.service:5:User=deploy
+/etc/systemd/system/acme-api.service:6:WorkingDirectory=/srv/acme-api
+/etc/systemd/system/acme-api.service:7:Environment=NODE_ENV=production PORT=3000
+/etc/systemd/system/acme-api.service:8:Environment="DB_PASSWORD=hunter2"
+/etc/systemd/system/acme-api.service:9:EnvironmentFile=-/srv/acme-api/.env
+/etc/systemd/system/acme-api.service:10:ExecStart=/home/deploy/.nvm/versions/node/v20.11.1/bin/node \
+/etc/systemd/system/acme-api.service:11:    server.js
+/etc/systemd/system/acme-api.service:12:Restart=always
+/etc/systemd/system/acme-api.service:13:StandardError=append:/var/log/acme/api.err.log
+/etc/systemd/system/pm2-deploy.service:1:[Service]
+/etc/systemd/system/pm2-deploy.service:2:Type=forking
+/etc/systemd/system/pm2-deploy.service:3:User=deploy
+/etc/systemd/system/pm2-deploy.service:4:Environment=PM2_HOME=/home/deploy/.pm2
+/etc/systemd/system/pm2-deploy.service:5:ExecStart=/usr/lib/node_modules/pm2/bin/pm2 resurrect
+/home/deploy/.config/systemd/user/acme-jobs@.service:1:[Service]
+/home/deploy/.config/systemd/user/acme-jobs@.service:2:ExecStart=/usr/bin/npm run jobs -- %i
+/etc/systemd/system/acme-api.service.d/override.conf:1:[Service]
+/etc/systemd/system/acme-api.service.d/override.conf:2:Environment=LOG_LEVEL=info
+@@ runtimes
+user deploy|1000|/home/deploy
+path /home/deploy/.nvm/versions/node/v20.11.1/bin/node
+runtime /home/deploy/.nvm/versions/node/v20.11.1/bin/node|/home/deploy/.nvm/versions/node/v20.11.1/bin/node|deploy|v20.11.1
+globals /home/deploy/.nvm/versions/node/v20.11.1/bin/node
+/home/deploy/.nvm/versions/node/v20.11.1/lib/node_modules/npm/package.json:  "version": "10.2.4",
+/home/deploy/.nvm/versions/node/v20.11.1/lib/node_modules/@acme/cli/package.json:  "version": "1.0.0",
+runtime /usr/bin/node|/usr/bin/node|root|v18.19.0
+globals /usr/bin/node
+/usr/share/nodejs/npm/package.json:  "version": "9.2.0",
+/usr/lib/node_modules/pm2/package.json:  "version": "5.3.1",
+runtime /home/olduser/.nvm/versions/node/v16.20.2/bin/node|/home/olduser/.nvm/versions/node/v16.20.2/bin/node|olduser|
+globals /home/olduser/.nvm/versions/node/v16.20.2/bin/node
+@@ pm2
+daemon /home/deploy/.pm2
+home /home/deploy/.pm2
+home /home/olduser/.pm2

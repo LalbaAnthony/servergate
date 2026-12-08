@@ -1,0 +1,32 @@
+@@ nginx
+/etc/nginx/nginx.conf:1:http {
+/etc/nginx/nginx.conf:2:    upstream acme_web { server 127.0.0.1:3001; }
+/etc/nginx/nginx.conf:3:    include /etc/nginx/sites-enabled/*;
+/etc/nginx/nginx.conf:4:}
+/etc/nginx/sites-enabled/api:1:server {
+/etc/nginx/sites-enabled/api:2:    server_name api.acme.example;
+/etc/nginx/sites-enabled/api:3:    location / { proxy_pass http://127.0.0.1:3000; }
+/etc/nginx/sites-enabled/api:4:    location /ws { proxy_pass http://unix:/run/acme/ws.sock:/; }
+/etc/nginx/sites-enabled/api:5:}
+/etc/nginx/sites-enabled/web:1:server {
+/etc/nginx/sites-enabled/web:2:    server_name www.acme.example;
+/etc/nginx/sites-enabled/web:3:    location / { proxy_pass http://acme_web; }
+/etc/nginx/sites-enabled/web:4:    location /admin { proxy_pass http://127.0.0.1:5000; }
+/etc/nginx/sites-enabled/web:5:    location /old { proxy_pass http://127.0.0.1:6000; }
+/etc/nginx/sites-enabled/web:6:}
+/etc/nginx/sites-enabled/plesk:1:server {
+/etc/nginx/sites-enabled/plesk:2:    server_name panel.acme.example;
+/etc/nginx/sites-enabled/plesk:3:    root /var/www/vhosts/acme.example/httpdocs;
+/etc/nginx/sites-enabled/plesk:4:    passenger_enabled on;
+/etc/nginx/sites-enabled/plesk:5:    passenger_app_type node;
+/etc/nginx/sites-enabled/plesk:6:    passenger_startup_file app.js;
+/etc/nginx/sites-enabled/plesk:7:    passenger_nodejs /opt/plesk/node/20/bin/node;
+/etc/nginx/sites-enabled/plesk:8:}
+@@ apache
+# modules in /etc/apache2/mods-enabled: passenger.load proxy.load
+/etc/apache2/sites-enabled/shop.conf:1:<VirtualHost *:8080>
+/etc/apache2/sites-enabled/shop.conf:2:    ServerName shop.acme.example
+/etc/apache2/sites-enabled/shop.conf:3:    DocumentRoot /home/acme/app/public
+/etc/apache2/sites-enabled/shop.conf:4:</VirtualHost>
+@@ php
+NOT FOUND: no readable PHP ini or PHP-FPM file on this host

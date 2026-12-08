@@ -1,0 +1,8 @@
+{
+  "/home/deploy/.pm2/dump.pm2": "[{\"name\": \"acme-web\", \"pm_id\": 0, \"exec_mode\": \"fork_mode\", \"instances\": 1, \"pm_exec_path\": \"/srv/acme-web/server.js\", \"pm_cwd\": \"/srv/acme-web\", \"exec_interpreter\": \"node\", \"node_version\": \"20.11.1\", \"args\": [], \"pm_out_log_path\": \"/home/deploy/.pm2/logs/acme-web-out.log\", \"pm_err_log_path\": \"/home/deploy/.pm2/logs/acme-web-error.log\", \"status\": \"online\", \"restart_time\": 3, \"unstable_restarts\": 0, \"pm_uptime\": 1764900000000, \"API_TOKEN\": \"s3cr3t-value\", \"env\": {\"NODE_ENV\": \"production\", \"PORT\": \"3001\", \"API_TOKEN\": \"s3cr3t-value\", \"PATH\": \"/usr/bin\", \"REDIS_URL\": \"redis://:r3dis-pw@203.0.113.7:6379\"}}]\n",
+  "/srv/acme-api/package.json": "{\n  \"name\": \"acme-api\",\n  \"version\": \"1.4.0\",\n  \"engines\": {\"node\": \">=20\"},\n  \"scripts\": {\"start\": \"node server.js\"},\n  \"main\": \"server.js\",\n  \"dependencies\": {\"express\": \"^4.19.2\", \"pg\": \"^8.11.0\"}\n}\n",
+  "/srv/acme-api/.nvmrc": "20\n",
+  "/srv/acme-web/package.json": "{\"name\": \"acme-web\", \"dependencies\": {\"next\": \"14.2.3\"}}\n",
+  "/home/acme/app/public/.htaccess": "RewriteEngine On\nPassengerAppRoot \"/home/acme/nodeapp\"\nPassengerBaseURI \"/\"\nPassengerNodejs \"/opt/alt/alt-nodejs20/root/usr/bin/node\"\nPassengerAppType node\nPassengerStartupFile app.js\nSetEnv DB_PASSWORD hunter2\n",
+  "/home/acme/nodeapp/package.json": "{\"name\": \"shop\", \"scripts\": {\"start\": \"node app.js\"}}\n"
+}

@@ -7,19 +7,20 @@ receive it as their runner, and the command line reaches it through `subprocess.
 template and answers them from `links`, `missing` and `files`, and it fails every script that holds a part listed in
 `failing`.
 
-`site_configuration` and `apache_configuration` are what tools.declared.CONFIGURATION prints on a small nginx and
-PHP-FPM host, and on an Apache host with the PHP module. `node_host` plays a Node.js host (NODE_DISCOVERY,
-NODE_CONFIGURATION, NODE_FILES).
+The sample outputs live in tests/samples/. `site_configuration` and `apache_configuration` are what
+tools.declared.CONFIGURATION prints on a small nginx and PHP-FPM host, and on an Apache host with the PHP module.
+`node_host` plays a Node.js host (NODE_DISCOVERY, NODE_CONFIGURATION, NODE_FILES).
 """
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 import shlex
 import string
 import subprocess
 from datetime import datetime, timedelta, timezone
-from pathlib import PurePath
+from pathlib import Path, PurePath
 
 import pytest
 
@@ -41,6 +42,8 @@ SERVER_CLOCK = f"{int(datetime(2026, 12, 5, 10, tzinfo=timezone(timedelta(hours=
 FILE_MTIME = int(datetime(2026, 12, 4, 18, tzinfo=timezone.utc).timestamp())
 # A value as Script.render() writes it: a word shlex.quote leaves as is, or a single-quoted one.
 QUOTED = r"""(?:[\w@%+=:,./-]+|'[^']*'(?:"'"'[^']*')*)"""
+# The sample outputs of the fake host, beside this file.
+SAMPLES = Path(__file__).parent / "samples"
 
 
 def rendered(script: Script) -> re.Pattern[str]:
@@ -53,6 +56,10 @@ def rendered(script: Script) -> re.Pattern[str]:
 def value(quoted: str) -> str:
     """The value that Script.render() quoted."""
     return shlex.split(quoted)[0]
+
+
+def sample(name: str) -> str:
+    return (SAMPLES / name).read_text(encoding="utf-8")
 
 
 # The two scripts that send a list of paths, one per line, and print each answer after a marker line.
@@ -229,66 +236,7 @@ def tools(make_tools):
 
 # nginx in front of PHP-FPM 8.3: acme.example on its own pool, a redirect server, a site behind an upstream on a
 # TCP port, a site whose FastCGI server is another machine, and a pool that no site uses. No Apache.
-SITE_CONFIGURATION = r"""@@ nginx
-/etc/nginx/nginx.conf:1:user www-data;
-/etc/nginx/nginx.conf:3:http {
-/etc/nginx/nginx.conf:4:    upstream legacy_php { server 127.0.0.1:9000; }
-/etc/nginx/nginx.conf:5:    include /etc/nginx/sites-enabled/*;
-/etc/nginx/nginx.conf:6:}
-/etc/nginx/sites-enabled/acme:1:server {
-/etc/nginx/sites-enabled/acme:2:    listen 443 ssl http2;
-/etc/nginx/sites-enabled/acme:3:    server_name acme.example www.acme.example;
-/etc/nginx/sites-enabled/acme:4:    root /var/www/acme/current/public;  # deployed by CI
-/etc/nginx/sites-enabled/acme:5:    ssl_certificate /etc/letsencrypt/live/acme.example/fullchain.pem;
-/etc/nginx/sites-enabled/acme:6:    ssl_certificate_key /etc/letsencrypt/live/acme.example/privkey.pem;
-/etc/nginx/sites-enabled/acme:7:    access_log /var/log/nginx/acme.access.log combined;
-/etc/nginx/sites-enabled/acme:8:    error_log /var/log/nginx/acme.error.log;
-/etc/nginx/sites-enabled/acme:9:    location ~ \.php$ {
-/etc/nginx/sites-enabled/acme:10:        include snippets/fastcgi-php.conf;
-/etc/nginx/sites-enabled/acme:11:        fastcgi_pass unix:/var/run/php/php8.3-fpm-acme.sock;
-/etc/nginx/sites-enabled/acme:12:        fastcgi_param PHP_VALUE "upload_max_filesize=64M\npost_max_size=64M";
-/etc/nginx/sites-enabled/acme:13:    }
-/etc/nginx/sites-enabled/acme:14:}
-/etc/nginx/sites-enabled/acme:16:server {
-/etc/nginx/sites-enabled/acme:17:    listen 80;
-/etc/nginx/sites-enabled/acme:18:    server_name acme.example .acme.example;
-/etc/nginx/sites-enabled/acme:19:    return 301 https://$host$request_uri;
-/etc/nginx/sites-enabled/acme:20:}
-/etc/nginx/sites-enabled/legacy:1:server {
-/etc/nginx/sites-enabled/legacy:2:    server_name legacy.acme.example;
-/etc/nginx/sites-enabled/legacy:3:    location / { root /var/www/legacy; }
-/etc/nginx/sites-enabled/legacy:4:    location ~ \.php$ { fastcgi_pass legacy_php; }
-/etc/nginx/sites-enabled/legacy:5:}
-/etc/nginx/sites-enabled/remote:1:server {
-/etc/nginx/sites-enabled/remote:2:    server_name remote.acme.example;
-/etc/nginx/sites-enabled/remote:3:    root /var/www/remote;
-/etc/nginx/sites-enabled/remote:4:    location ~ \.php$ { fastcgi_pass 203.0.113.20:9000; }
-/etc/nginx/sites-enabled/remote:5:}
-@@ apache
-NOT FOUND: no readable Apache configuration under /etc/apache2 or /etc/httpd on this host
-@@ php
-/etc/php/8.2/fpm/php.ini:409:memory_limit = 64M
-/etc/php/8.3/fpm/php.ini:409:memory_limit = 128M
-/etc/php/8.3/fpm/php.ini:500:upload_max_filesize = 2M
-/etc/php/8.3/fpm/php.ini:700:date.timezone = "Europe/Paris" ; set by ops
-/etc/php/8.3/fpm/conf.d/10-opcache.ini:1:zend_extension=opcache.so
-/etc/php/8.3/fpm/conf.d/20-mysqli.ini:2:extension=mysqli.so
-/etc/php/8.3/fpm/php-fpm.conf:1:[global]
-/etc/php/8.3/fpm/php-fpm.conf:2:error_log = /var/log/php8.3-fpm.log
-/etc/php/8.3/fpm/pool.d/acme.conf:1:[acme]
-/etc/php/8.3/fpm/pool.d/acme.conf:2:user = acme
-/etc/php/8.3/fpm/pool.d/acme.conf:3:listen = /run/php/php8.3-fpm-$pool.sock
-/etc/php/8.3/fpm/pool.d/acme.conf:4:pm = dynamic
-/etc/php/8.3/fpm/pool.d/acme.conf:5:pm.max_children = 10
-/etc/php/8.3/fpm/pool.d/acme.conf:6:php_admin_value[memory_limit] = 512M
-/etc/php/8.3/fpm/pool.d/acme.conf:7:php_value[memory_limit] = 256M
-/etc/php/8.3/fpm/pool.d/acme.conf:8:php_admin_value[error_log] = /var/log/php/$pool.error.log
-/etc/php/8.3/fpm/pool.d/legacy.conf:1:[legacy]
-/etc/php/8.3/fpm/pool.d/legacy.conf:2:listen = 9000
-/etc/php/8.3/fpm/pool.d/www.conf:1:[www]
-/etc/php/8.3/fpm/pool.d/www.conf:2:user = www-data
-/etc/php/8.3/fpm/pool.d/www.conf:3:listen = /run/php/php8.3-fpm.sock
-"""
+SITE_CONFIGURATION = sample("site_configuration.txt")
 
 
 @pytest.fixture
@@ -297,31 +245,7 @@ def site_configuration() -> str:
 
 
 # Apache with the PHP 8.2 module enabled, and Debian's PHP-FPM conf, which <IfModule !mod_php8.c> then disables.
-APACHE_CONFIGURATION = r"""@@ apache
-# modules in /etc/apache2/mods-enabled: alias.load php8.2.conf php8.2.load proxy_fcgi.load
-/etc/apache2/conf-enabled/php8.3-fpm.conf:2:<IfModule !mod_php8.c>
-/etc/apache2/conf-enabled/php8.3-fpm.conf:3:<IfModule proxy_fcgi_module>
-/etc/apache2/conf-enabled/php8.3-fpm.conf:8:    <FilesMatch ".+\.ph(?:ar|p|tml)$">
-/etc/apache2/conf-enabled/php8.3-fpm.conf:9:        SetHandler "proxy:unix:/run/php/php8.3-fpm.sock|fcgi://localhost"
-/etc/apache2/conf-enabled/php8.3-fpm.conf:10:    </FilesMatch>
-/etc/apache2/conf-enabled/php8.3-fpm.conf:20:</IfModule>
-/etc/apache2/conf-enabled/php8.3-fpm.conf:21:</IfModule>
-/etc/apache2/sites-enabled/shop.conf:1:<VirtualHost *:443>
-/etc/apache2/sites-enabled/shop.conf:2:    ServerName https://shop.acme.example:443
-/etc/apache2/sites-enabled/shop.conf:3:    ServerAlias www.shop.acme.example
-/etc/apache2/sites-enabled/shop.conf:4:    DocumentRoot "/var/www/shop"
-/etc/apache2/sites-enabled/shop.conf:5:    php_admin_value memory_limit 256M
-/etc/apache2/sites-enabled/shop.conf:6:    php_value upload_max_filesize 16M
-/etc/apache2/sites-enabled/shop.conf:7:    ErrorLog ${APACHE_LOG_DIR}/shop-error.log
-/etc/apache2/sites-enabled/shop.conf:8:    CustomLog ${APACHE_LOG_DIR}/shop-access.log combined
-/etc/apache2/sites-enabled/shop.conf:9:    SSLCertificateFile /etc/ssl/certs/shop.crt
-/etc/apache2/sites-enabled/shop.conf:10:</VirtualHost>
-@@ php
-/etc/php/8.2/apache2/php.ini:409:memory_limit = 128M
-/etc/php/8.2/apache2/php.ini:500:upload_max_filesize = 2M
-/etc/php/8.3/fpm/pool.d/www.conf:1:[www]
-/etc/php/8.3/fpm/pool.d/www.conf:3:listen = /run/php/php8.3-fpm.sock
-"""
+APACHE_CONFIGURATION = sample("apache_configuration.txt")
 
 
 @pytest.fixture
@@ -340,148 +264,18 @@ def apache_configuration() -> str:
 #   (Plesk: passenger_* lines);
 # - www-data runs a node process of other.service, whose unit file does not name node;
 # - something that is not Node.js listens on 127.0.0.1:5000; /home/olduser/.pm2 has no daemon and no dump.
-NODE_DISCOVERY = r"""@@ processes
-    PID    PPID ELAPSED   RSS USER                             COMMAND
-      1       0  864000 12000 root                             /sbin/init
-    812       1   86400 81920 deploy                           /home/deploy/.nvm/versions/node/v20.11.1/bin/node server.js
-    900       1  172800 61440 deploy                           PM2 v5.3.1: God Daemon (/home/deploy/.pm2)
-    901     900  172800 122880 deploy                          node /srv/acme-web/server.js
-    950     900    3600 51200 deploy                           node /srv/acme-cron/cron.js
-   1200    1100     600 40960 deploy                           npm start
-   1201    1200     600  2048 deploy                           sh -c node index.js
-   1202    1201     600 46080 deploy                           node index.js
-   1500       1   86400 71680 acme                             Passenger NodeApp: /home/acme/nodeapp (production)
-   2000       1   86400 92160 www-data                         node /var/www/other/app.js
-   3000       1   86400 30720 root                             nginx: master process /usr/sbin/nginx
-@@ cgroups
-/proc/1/cgroup:0::/init.scope
-/proc/812/cgroup:0::/system.slice/acme-api.service
-/proc/900/cgroup:0::/system.slice/pm2-deploy.service
-/proc/901/cgroup:0::/system.slice/pm2-deploy.service
-/proc/950/cgroup:0::/system.slice/pm2-deploy.service
-/proc/1200/cgroup:0::/user.slice/user-1000.slice/session-3.scope
-/proc/1201/cgroup:0::/user.slice/user-1000.slice/session-3.scope
-/proc/1202/cgroup:0::/user.slice/user-1000.slice/session-3.scope
-/proc/1500/cgroup:0::/system.slice/apache2.service
-/proc/2000/cgroup:0::/system.slice/other.service
-@@ links
-lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/812/cwd -> /srv/acme-api
-lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/812/exe -> /home/deploy/.nvm/versions/node/v20.11.1/bin/node
-lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/901/cwd -> /srv/acme-web
-lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/950/cwd -> /srv/acme-cron
-lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/1200/cwd -> /home/deploy/scratch
-lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/1202/cwd -> /home/deploy/scratch
-lrwxrwxrwx 1 deploy deploy 0 Dec  5 09:00 /proc/1202/exe -> /usr/bin/node
-@@ listening
-State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
-LISTEN 0      511        127.0.0.1:3000      0.0.0.0:*    users:(("node",pid=812,fd=20))
-LISTEN 0      511        127.0.0.1:3001      0.0.0.0:*    users:(("node",pid=901,fd=21))
-LISTEN 0      511        127.0.0.1:5000      0.0.0.0:*
-LISTEN 0      128          0.0.0.0:22        0.0.0.0:*
-Netid State  Recv-Q Send-Q Local Address:Port  Peer Address:Port Process
-u_str LISTEN 0      511    /run/acme/ws.sock 40123            * 0     users:(("node",pid=812,fd=22))
-@@ units
-/etc/systemd/system/acme-api.service:1:[Unit]
-/etc/systemd/system/acme-api.service:2:Description=Acme API
-/etc/systemd/system/acme-api.service:4:[Service]
-/etc/systemd/system/acme-api.service:5:User=deploy
-/etc/systemd/system/acme-api.service:6:WorkingDirectory=/srv/acme-api
-/etc/systemd/system/acme-api.service:7:Environment=NODE_ENV=production PORT=3000
-/etc/systemd/system/acme-api.service:8:Environment="DB_PASSWORD=hunter2"
-/etc/systemd/system/acme-api.service:9:EnvironmentFile=-/srv/acme-api/.env
-/etc/systemd/system/acme-api.service:10:ExecStart=/home/deploy/.nvm/versions/node/v20.11.1/bin/node \
-/etc/systemd/system/acme-api.service:11:    server.js
-/etc/systemd/system/acme-api.service:12:Restart=always
-/etc/systemd/system/acme-api.service:13:StandardError=append:/var/log/acme/api.err.log
-/etc/systemd/system/pm2-deploy.service:1:[Service]
-/etc/systemd/system/pm2-deploy.service:2:Type=forking
-/etc/systemd/system/pm2-deploy.service:3:User=deploy
-/etc/systemd/system/pm2-deploy.service:4:Environment=PM2_HOME=/home/deploy/.pm2
-/etc/systemd/system/pm2-deploy.service:5:ExecStart=/usr/lib/node_modules/pm2/bin/pm2 resurrect
-/home/deploy/.config/systemd/user/acme-jobs@.service:1:[Service]
-/home/deploy/.config/systemd/user/acme-jobs@.service:2:ExecStart=/usr/bin/npm run jobs -- %i
-/etc/systemd/system/acme-api.service.d/override.conf:1:[Service]
-/etc/systemd/system/acme-api.service.d/override.conf:2:Environment=LOG_LEVEL=info
-@@ runtimes
-user deploy|1000|/home/deploy
-path /home/deploy/.nvm/versions/node/v20.11.1/bin/node
-runtime /home/deploy/.nvm/versions/node/v20.11.1/bin/node|/home/deploy/.nvm/versions/node/v20.11.1/bin/node|deploy|v20.11.1
-globals /home/deploy/.nvm/versions/node/v20.11.1/bin/node
-/home/deploy/.nvm/versions/node/v20.11.1/lib/node_modules/npm/package.json:  "version": "10.2.4",
-/home/deploy/.nvm/versions/node/v20.11.1/lib/node_modules/@acme/cli/package.json:  "version": "1.0.0",
-runtime /usr/bin/node|/usr/bin/node|root|v18.19.0
-globals /usr/bin/node
-/usr/share/nodejs/npm/package.json:  "version": "9.2.0",
-/usr/lib/node_modules/pm2/package.json:  "version": "5.3.1",
-runtime /home/olduser/.nvm/versions/node/v16.20.2/bin/node|/home/olduser/.nvm/versions/node/v16.20.2/bin/node|olduser|
-globals /home/olduser/.nvm/versions/node/v16.20.2/bin/node
-@@ pm2
-daemon /home/deploy/.pm2
-home /home/deploy/.pm2
-home /home/olduser/.pm2
-"""
+NODE_DISCOVERY = sample("node_discovery.txt")
+
 
 # The web servers of the Node.js host: nginx proxies to the API (a port and a socket), to PM2's acme-web through an
 # upstream, to a port that something else answers and to one where nothing listens; Plesk's Passenger runs one site.
 # Apache serves a CloudLinux Node.js site whose Passenger lines are in its .htaccess (NODE_FILES).
-NODE_CONFIGURATION = r"""@@ nginx
-/etc/nginx/nginx.conf:1:http {
-/etc/nginx/nginx.conf:2:    upstream acme_web { server 127.0.0.1:3001; }
-/etc/nginx/nginx.conf:3:    include /etc/nginx/sites-enabled/*;
-/etc/nginx/nginx.conf:4:}
-/etc/nginx/sites-enabled/api:1:server {
-/etc/nginx/sites-enabled/api:2:    server_name api.acme.example;
-/etc/nginx/sites-enabled/api:3:    location / { proxy_pass http://127.0.0.1:3000; }
-/etc/nginx/sites-enabled/api:4:    location /ws { proxy_pass http://unix:/run/acme/ws.sock:/; }
-/etc/nginx/sites-enabled/api:5:}
-/etc/nginx/sites-enabled/web:1:server {
-/etc/nginx/sites-enabled/web:2:    server_name www.acme.example;
-/etc/nginx/sites-enabled/web:3:    location / { proxy_pass http://acme_web; }
-/etc/nginx/sites-enabled/web:4:    location /admin { proxy_pass http://127.0.0.1:5000; }
-/etc/nginx/sites-enabled/web:5:    location /old { proxy_pass http://127.0.0.1:6000; }
-/etc/nginx/sites-enabled/web:6:}
-/etc/nginx/sites-enabled/plesk:1:server {
-/etc/nginx/sites-enabled/plesk:2:    server_name panel.acme.example;
-/etc/nginx/sites-enabled/plesk:3:    root /var/www/vhosts/acme.example/httpdocs;
-/etc/nginx/sites-enabled/plesk:4:    passenger_enabled on;
-/etc/nginx/sites-enabled/plesk:5:    passenger_app_type node;
-/etc/nginx/sites-enabled/plesk:6:    passenger_startup_file app.js;
-/etc/nginx/sites-enabled/plesk:7:    passenger_nodejs /opt/plesk/node/20/bin/node;
-/etc/nginx/sites-enabled/plesk:8:}
-@@ apache
-# modules in /etc/apache2/mods-enabled: passenger.load proxy.load
-/etc/apache2/sites-enabled/shop.conf:1:<VirtualHost *:8080>
-/etc/apache2/sites-enabled/shop.conf:2:    ServerName shop.acme.example
-/etc/apache2/sites-enabled/shop.conf:3:    DocumentRoot /home/acme/app/public
-/etc/apache2/sites-enabled/shop.conf:4:</VirtualHost>
-@@ php
-NOT FOUND: no readable PHP ini or PHP-FPM file on this host
-"""
+NODE_CONFIGURATION = sample("node_configuration.txt")
 
-# The files of the Node.js host that node_apps reads: the PM2 dump, with a secret in its environment, the
-# package.json and .nvmrc of the applications, and the CloudLinux .htaccess.
-NODE_FILES = {
-    "/home/deploy/.pm2/dump.pm2": (
-        '[{"name": "acme-web", "pm_id": 0, "exec_mode": "fork_mode", "instances": 1, '
-        '"pm_exec_path": "/srv/acme-web/server.js", "pm_cwd": "/srv/acme-web", "exec_interpreter": "node", '
-        '"node_version": "20.11.1", "args": [], '
-        '"pm_out_log_path": "/home/deploy/.pm2/logs/acme-web-out.log", '
-        '"pm_err_log_path": "/home/deploy/.pm2/logs/acme-web-error.log", "status": "online", "restart_time": 3, '
-        '"unstable_restarts": 0, "pm_uptime": 1764900000000, "API_TOKEN": "s3cr3t-value", '
-        '"env": {"NODE_ENV": "production", "PORT": "3001", "API_TOKEN": "s3cr3t-value", "PATH": "/usr/bin", '
-        '"REDIS_URL": "redis://:r3dis-pw@203.0.113.7:6379"}}]\n'),
-    "/srv/acme-api/package.json": (
-        '{\n  "name": "acme-api",\n  "version": "1.4.0",\n  "engines": {"node": ">=20"},\n'
-        '  "scripts": {"start": "node server.js"},\n  "main": "server.js",\n'
-        '  "dependencies": {"express": "^4.19.2", "pg": "^8.11.0"}\n}\n'),
-    "/srv/acme-api/.nvmrc": "20\n",
-    "/srv/acme-web/package.json": '{"name": "acme-web", "dependencies": {"next": "14.2.3"}}\n',
-    "/home/acme/app/public/.htaccess": (
-        "RewriteEngine On\nPassengerAppRoot \"/home/acme/nodeapp\"\nPassengerBaseURI \"/\"\n"
-        "PassengerNodejs \"/opt/alt/alt-nodejs20/root/usr/bin/node\"\nPassengerAppType node\n"
-        "PassengerStartupFile app.js\nSetEnv DB_PASSWORD hunter2\n"),
-    "/home/acme/nodeapp/package.json": '{"name": "shop", "scripts": {"start": "node app.js"}}\n',
-}
+# The files of the Node.js host that node_apps reads, by path: the PM2 dump, with a secret in its environment, the
+# package.json and .nvmrc of the applications, and the CloudLinux .htaccess. A JSON document rather than a tree of
+# files: a package.json in the repository would be taken for a manifest by dependency scanners.
+NODE_FILES: dict[str, str] = json.loads(sample("node_files.json"))
 
 
 @pytest.fixture
