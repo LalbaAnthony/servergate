@@ -156,6 +156,19 @@ Not run: any host (no script text changed); the eight POSIX `sh` tests (CI only)
 
 Not run: any host (no script text changed); the eight POSIX `sh` tests (CI only).
 
+### Refactoring lot 3: `nodeconfig.py` split into `systemd.py`, `pm2.py` and `passenger.py`, branch `refactor/node-foundations`, 8 December 2026
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv run pytest`, `mcp` 2.3.0 (the lock)                                                               | 625 passed, 8 skipped (the POSIX `sh` tests, skipped on Windows by design)                          |
+| `uv run --with "mcp>=1.30,<2" pytest`                                                                 | `mcp` 1.x: 625 passed, 8 skipped                                                                    |
+| `uvx ruff check --select F,E9 src tests`, `uv lock --check`                                           | No finding; lock up to date                                                                         |
+| The template of every `Script` constant, collected as by the write tripwire, before and after         | 47 templates, identical                                                                             |
+| `test_every_script_parses_under_sh`, Git Bash `sh`                                                    | 47 scripts parsed, none run                                                                         |
+| `tests/test_tools.py`, the replies of every tool                                                      | Unchanged by the lot, and passing                                                                   |
+
+Not run: any host (no script text changed); the eight POSIX `sh` tests (CI only).
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.
