@@ -2,6 +2,27 @@
 
 From 0.1.0 on, the release workflow writes each section from the Conventional Commits merged into `main`: do not edit it by hand. See "Releasing" in [docs/development.md](docs/development.md).
 
+## v0.3.1 (2026-12-08)
+
+### Fix
+
+- **node**: read both journals of a name that is a system and a user service
+- **node**: send standard error to the file of standard output by default
+- **files**: bound from_line before it reaches the host
+- **files**: number a from_line read whose first line starts with "exit "
+
+### Refactor
+
+- **policy**: check every declared file with one table
+- **webconfig**: move shared parsing primitives to confparse and logsource
+- **nodeconfig**: split systemd units, PM2 JSON and Passenger out
+- **tools**: share what the host declares in modules without tools
+- **ssh**: raise every failed parsed read as Failed
+
+### Perf
+
+- **files**: resolve the directories of declared logs in one connection
+
 ## v0.3.0 (2026-12-07)
 
 ### Feat
