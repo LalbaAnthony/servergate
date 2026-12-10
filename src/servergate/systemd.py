@@ -1,6 +1,7 @@
 """systemd units read from their files: their directives with systemd's rules (drop-ins after the unit file, `\\`
 continuations, an empty value that resets a list), where their standard output and standard error go, the name to
-give `journal`, and the unit of a process's cgroup.
+give `journal`, the unit of a process's cgroup, and the unit files of the services behind the websites with the
+unit each one resolves to (an alias, a masked unit).
 
 Pure functions over text that already went through `SSH.read`, redaction included: nothing here reaches a host or
 decides a refusal. The lines are `file:line:content`, as the unit scripts of tools/declared.py print them.
@@ -122,6 +123,19 @@ def joined(lines: list[Line]) -> list[Line]:
     if carry is not None:
         out.append(Line(carry.file, carry.number, carry.text[:-1]))
     return out
+
+
+def service_files(lines: list[str]) -> dict[str, str]:
+    """The unit files that the services script of tools/node.py lists, `<name>|<where its file resolves>`: each name
+    with the name of the unit file it leads to, its own unless it is an alias (mysql.service -> mariadb.service), or
+    /dev/null for a masked unit. A name whose file resolves to nothing, a dangling link, is left out."""
+    found: dict[str, str] = {}
+    for raw in lines:
+        name, separator, real = raw.partition("|")
+        if not separator or not name.endswith(".service") or "/" in name or not real.startswith("/"):
+            continue
+        found.setdefault(name, real if real == "/dev/null" else posixpath.basename(real))
+    return found
 
 
 def cgroup_unit(path: str) -> str | None:

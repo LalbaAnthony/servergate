@@ -1,5 +1,5 @@
 """Node.js: the installations, the applications and what runs them (systemd, PM2, Passenger, or nothing), their
-systemd journal, and the live state of PM2, which is off by default.
+systemd journal and that of the services behind the websites, and the live state of PM2, which is off by default.
 
 Nothing here runs npm, npx, yarn or an application. `node -v` runs only for a binary that root or the login user
 owns, NODE_OPTIONS cleared. The pm2 command line runs only in pm2_status, enabled by SERVERGATE_PM2_STATUS=1, and
@@ -9,6 +9,8 @@ The files the host declares (unit files, PM2 dumps, package.json) are read by de
 agent names.
 """
 from __future__ import annotations
+
+import re
 
 from servergate import confparse, logparse, nodeconfig, pm2, policy, systemd
 from servergate.config import Config
@@ -21,7 +23,21 @@ from servergate.tools.registry import Context, tool
 
 # RUNTIMES and UNITS: the Node.js installations and the systemd units of declared.py, which DISCOVERY reads too.
 RUNTIME = Script(RUNTIMES + "true")
-NODE_UNITS = Script(UNITS + "true")
+
+# The unit files of the services behind the websites (policy.SITE_SERVICES), in systemd's order, the first of a name
+# winning, each with where its file resolves: an alias (mysql.service -> mariadb.service) or a masked unit
+# (/dev/null) shows there. The globs of policy.py are constants, each spliced after a directory as a file glob.
+SERVICE_DIRS = "/etc/systemd/system /run/systemd/system /lib/systemd/system /usr/lib/systemd/system"
+if not all(re.fullmatch(r"[\w.@*-]+", pattern) for pattern in policy.SITE_SERVICES):
+    raise ValueError("policy.SITE_SERVICES holds a pattern that is not a plain unit name glob")
+SERVICES = (
+    "echo '@@ services'; s=' '; for d in " + SERVICE_DIRS + "; do for f in "
+    + " ".join(f"\"$d\"/{pattern}" for pattern in policy.SITE_SERVICES) + "; do "
+    "[ -e \"$f\" ] || [ -L \"$f\" ] || continue; n=${{f##*/}}; "
+    "case \"$s\" in *\" $n \"*) continue;; esac; s=\"$s$n \"; "
+    "printf '%s|%s\\n' \"$n\" \"$(readlink -f -- \"$f\")\"; done; done; ")
+# What `journal` may read: the units that start Node.js, and the services behind the websites.
+JOURNAL_UNITS = Script(UNITS + SERVICES + "true")
 
 # The journal of one unit: system services, or user services (`systemctl --user`). The server's clock first.
 JOURNAL = {
@@ -78,27 +94,32 @@ def node_apps(ctx: Context, host: str) -> str:
 
 @tool
 def journal(ctx: Context, host: str, unit: str, lines: int = 200, since_minutes: int = 0, grep: str = "") -> str:
-    """The systemd journal of a Node.js service, as node_apps names it (unit="acme-api.service"): its last `lines`
-    lines (1 to 2000), or those of the last `since_minutes` minutes (up to 10080). `grep` keeps the lines that
-    contain it, case-insensitive, among the last 20000. Only the services that start Node.js are readable, and
-    only if the login user may read the journal (groups adm or systemd-journal). A name that is both a system and a
-    user service gets the journal of each, one after the other."""
-    text = ctx.ssh.read(host, NODE_UNITS.render())
+    """The systemd journal of a service: a Node.js service as node_apps names it (unit="acme-api.service"), or a
+    service behind the websites, to see why it failed to start or restarted: PHP-FPM (php8.3-fpm.service,
+    php-fpm.service), nginx, Apache (apache2, httpd), MariaDB or MySQL, Redis, Memcached, Varnish, Postfix,
+    Supervisor, cron. An alias such as mysql.service is followed to the unit it names. Its last `lines` lines (1 to
+    2000), or those of the last `since_minutes` minutes (up to 10080). `grep` keeps the lines that contain it,
+    case-insensitive, among the last 20000. Any other unit is refused, and the unit must exist on the host; the login
+    user must be allowed to read the journal (groups adm or systemd-journal). A name that is both a system and a user
+    service gets the journal of each, one after the other."""
+    found = confparse.sections(ctx.ssh.read(host, JOURNAL_UNITS.render()))
     scopes: dict[str, set[str]] = {}
-    for found in systemd.parse_units(confparse.sections(text).get("units", [])):
-        if nodeconfig.runs_node(found.command or ""):
-            scopes.setdefault(found.name, set()).add(found.scope)
-    policy.check_journal_unit(scopes, unit)
-    wanted = scopes.get(unit, set()) | scopes.get(policy.unit_template(unit), set())
+    for unit_file in systemd.parse_units(found.get("units", [])):
+        if nodeconfig.runs_node(unit_file.command or ""):
+            scopes.setdefault(unit_file.name, set()).add(unit_file.scope)
+    read = policy.check_journal_unit(scopes, unit, systemd.service_files(found.get("services", [])))
+    wanted = scopes.get(read, set()) | scopes.get(policy.unit_template(read), set()) or {"system"}
     shown = bounded(lines, 1, MAX_LINES)
     minutes = bounded(since_minutes, 0, MAX_SINCE_MINUTES)
-    sections = [(scope, *journal_section(ctx, host, unit, scope, shown, minutes, grep))
+    sections = [(scope, *journal_section(ctx, host, read, scope, shown, minutes, grep))
                 for scope in ("system", "user") if scope in wanted]
-    if len(sections) == 1 or not any(read for _, read, _ in sections):
-        return clip(sections[0][2])
-    parts = [section if read else f"journal of {unit} ({scope} unit) not read:\n{section.rstrip()}\n"
-             for scope, read, section in sections]
-    return clip(f"{unit} is both a system and a user service: the journal of each follows\n\n" + "\n".join(parts))
+    alias = f"{unit} is an alias of {read}: the journal of {read} follows\n\n" if read != unit else ""
+    if len(sections) == 1 or not any(ok for _, ok, _ in sections):
+        scope, ok, section = sections[0]
+        return clip(alias + section if ok else section)
+    parts = [section if ok else f"journal of {read} ({scope} unit) not read:\n{section.rstrip()}\n"
+             for scope, ok, section in sections]
+    return clip(f"{read} is both a system and a user service: the journal of each follows\n\n" + "\n".join(parts))
 
 
 def journal_section(ctx: Context, host: str, unit: str, scope: str, shown: int, minutes: int,

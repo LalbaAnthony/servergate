@@ -3,7 +3,8 @@ the readable roots (those of the hosting panels included), the files an include 
 leads to, the log files the configuration declares outside them or an application writes next to a
 docroot, the per-directory PHP settings files that php_effective reads in a docroot, the files node_apps and
 node_lockfiles read in an application root or a PM2 home, the WordPress, uploads and Composer paths under a
-docroot, the directories drift compares, and the systemd units whose journal may be read.
+docroot, the directories drift compares, and the systemd units whose journal may be read: those that start Node.js
+and the services behind the websites.
 
 The facts come from elsewhere: the inventory (aliases, `ssh -G`) and paths already resolved on the host. A refusal
 is raised as `Refused` and reaches the agent as `REFUSED: ...`. docs/security.md lists the invariants.
@@ -15,7 +16,7 @@ import posixpath
 import re
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Iterable, Literal
+from typing import Iterable, Literal, Mapping
 
 from servergate import command
 from servergate.config import Config
@@ -354,18 +355,64 @@ def check_repository_path(repository: Path, path: str) -> Path:
 
 # A systemd service name, template instances included. No leading '-': never an option.
 UNIT_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9@._:\\-]*\.service$")
+# The services behind the websites whose journal `journal` reads, besides those that start Node.js, as shell globs of
+# unit names: PHP-FPM (Debian, RHEL, Plesk, cPanel), the web servers, MariaDB and MySQL, Redis, Memcached, Varnish,
+# Postfix, Supervisor and cron. Never any unit: the journal of sshd, sudo or systemd-logind carries logins and
+# addresses. A `*` never crosses a `/`: a unit name holds none. tools/node.py splices them into a `case` pattern.
+SITE_SERVICES = ("php*-fpm.service", "plesk-php*-fpm.service", "ea-php*-php-fpm.service",
+                 "nginx.service", "apache2.service", "apache2@*.service", "httpd.service", "httpd@*.service",
+                 "mariadb.service", "mariadb@*.service", "mysql.service", "mysqld.service", "mysql@*.service",
+                 "redis.service", "redis-server.service", "redis@*.service", "redis-server@*.service",
+                 "memcached.service", "memcached@*.service", "varnish.service", "varnishncsa.service",
+                 "postfix.service", "postfix@*.service", "supervisor.service", "supervisord.service",
+                 "cron.service", "crond.service")
+SITE_SERVICES_LABEL = ("PHP-FPM, nginx, Apache, MariaDB or MySQL, Redis, Memcached, Varnish, Postfix, Supervisor "
+                       "or cron")
+MASKED = "/dev/null"
+MAX_UNITS_NAMED = 40
 
 
-def check_journal_unit(units: Iterable[str], unit: str) -> None:
-    """Raise Refused unless `unit` is a systemd service name, and that service, or the template it is an instance
-    of (app@1.service of app@.service), is one of `units`: the services that start Node.js on this host."""
+def site_service(unit: str) -> bool:
+    """`unit` is, by its name, a service behind the websites (SITE_SERVICES)."""
+    return any(fnmatch.fnmatchcase(unit, pattern) for pattern in SITE_SERVICES)
+
+
+def check_journal_unit(units: Iterable[str], unit: str, services: Mapping[str, str] | None = None) -> str:
+    """The unit whose journal is read for `unit`, or raise Refused. `unit` must be a systemd service name, and that
+    service, or the template it is an instance of (app@1.service of app@.service), one of `units`, the services
+    that start Node.js on this host, or one of `services`: the unit files of this host whose name SITE_SERVICES
+    lists, each with the name of the unit file it resolves to. That is its own name, the name of another unit for an
+    alias (mysql.service of mariadb.service), whose journal is read in its place when that name is on the list too,
+    or /dev/null for a masked unit, which raises NotFound."""
     if not UNIT_NAME.fullmatch(unit):
         raise Refused(f"{unit!r} is not a systemd service name such as app.service")
     if unit.endswith("@.service"):
         raise Refused(f"{unit!r} is a template, which logs nothing itself: name one of its instances, "
                       f"{unit[:-len('@.service')]}@<instance>.service")
-    if unit not in units and unit_template(unit) not in units:
-        raise Refused(f"{unit!r} is not a systemd service that starts Node.js on this host; call node_apps")
+    units = set(units)
+    if unit in units or unit_template(unit) in units:
+        return unit
+    services = dict(services or {})
+    name = unit if unit in services else unit_template(unit)
+    if not site_service(unit) or name not in services:
+        readable = sorted({*units, *(service for service, target in services.items() if target != MASKED)})
+        named = ", ".join(readable[:MAX_UNITS_NAMED]) + (" and more" if len(readable) > MAX_UNITS_NAMED else "")
+        raise Refused(f"{unit!r} is neither a systemd service that starts Node.js (node_apps lists them) nor a "
+                      f"service behind the websites ({SITE_SERVICES_LABEL}) on this host"
+                      + (f"; the units whose journal is readable here: {named}" if named else ""))
+    target = services[name]
+    if target == MASKED:
+        raise NotFound(f"{unit!r} is masked on this host (its unit file is a link to /dev/null): it never runs")
+    if target == name:
+        return unit
+    if name != unit:   # an instance of a template that is an alias of another template
+        if not target.endswith("@.service"):
+            raise Refused(f"{name!r} is an alias of {target!r}, which is not a template: {unit!r} has no journal")
+        target = target[:-len(".service")] + unit[len(name) - len(".service"):]
+    if not site_service(target):
+        raise Refused(f"{unit!r} is an alias of {target!r}, which is not a service behind the websites "
+                      f"({SITE_SERVICES_LABEL})")
+    return target
 
 
 def unit_template(unit: str) -> str:

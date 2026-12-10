@@ -253,6 +253,22 @@ Windows 11, uv 0.13.13, CPython 3.14.6; Linux in Docker, image `ghcr.io/astral-s
 
 Not run: any host, and so no `servergate doctor --host`; no real Plesk or cPanel host, so the include chain of Plesk (`conf.d/zz010_psa_nginx.conf`, `plesk.conf.d/vhosts/*.conf`, `/var/www/vhosts/system/<domain>/conf/`) and cPanel's `/etc/apache2/conf.d/userdata/` are as documented by the panels, not as observed; a real `openssl s_client` (the output it parses is modelled on the format of OpenSSL 3.0, not captured from a run); OpenSSL 1.1.1 and LibreSSL; a host without `timeout`; BusyBox `sh` and `readlink`.
 
+### System and capacity: `oom_kills`, `php_fpm_capacity`, `connections`, `scheduled_tasks`, `packages`, `system inodes`, the journal of the services behind the websites, SELinux and AppArmor in `host_overview`, branch `feat/system-capacity`, 10 December 2026
+
+Windows 11, uv 0.13.13, CPython 3.14.6; Linux in Docker, image `ghcr.io/astral-sh/uv:python3.12-bookworm` (Debian 12, `dash` as `sh`, CPython 3.12.12), a copy of the working tree mounted read-only, run as root.
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv run pytest`, `mcp` 2.3.0 (the lock), Windows                                                      | 1010 passed, 24 skipped (the POSIX `sh` tests, skipped on Windows by design)                        |
+| `uv run --with "mcp>=1.30,<2" pytest`, Windows                                                        | 1010 passed, 24 skipped                                                                             |
+| `uv run pytest`, Linux                                                                                | 1034 passed, none skipped: the twenty-four POSIX `sh` tests ran, the eight new ones included        |
+| `uvx ruff check --select F,E9 src tests`, `uv lock --check`                                           | No finding; lock up to date                                                                         |
+| `test_every_script_parses_under_sh`, Git Bash `sh`                                                    | 63 scripts parsed, the six new ones included                                                        |
+| The write tripwire on the services script of `journal`                                                | It first read `httpd@*.service` after the pipe of a `case` pattern as a call to `httpd`; the script now globs each pattern after its directory, and the forbidden list is unchanged |
+| The new scripts under `dash`, with fake `ss`, `journalctl`, `dmesg`, `dpkg-query`, `rpm` and `id` first on `PATH`, and `/etc` of the schedule script moved to a tree built by the test | `ss` counts carry no remote address; only the OOM lines of the kernel leave the host; `rpm` runs for uid 1000 and not for uid 0; cron files with mode 664, a name with a dot and no final line break are named; a timer's service is found and its `Environment=` line is not read; an alias resolves to its unit and a masked unit to `/dev/null` |
+
+Not run: any host, and so no `servergate doctor --host`; a real OOM kill, so the kernel lines parsed are modelled on the format of kernels 5.x and 6.x (`oom-kill:` line, `Killed process ... UID:`), not captured; a host without PSI or with PSI disabled at boot; `journalctl` and `dmesg` as a user outside `adm` and `systemd-journal` (their messages are as documented); RHEL's cronie and rpm, so the claim that rpm as root may write `/var/lib/rpm/__db.*` comes from the Berkeley DB backend's behaviour, not from a run, and rpm as another user was not run either; a real `ss` against busy sockets; Plesk's and cPanel's PHP-FPM service names in `journal`.
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.

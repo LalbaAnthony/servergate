@@ -226,6 +226,57 @@ def test_the_journal_of_a_node_unit_only():
             policy.check_journal_unit(units, unit)
 
 
+SERVICES = {"php8.3-fpm.service": "php8.3-fpm.service", "nginx.service": "nginx.service",
+            "mysql.service": "mariadb.service", "mariadb.service": "mariadb.service",
+            "redis.service": "redis-server.service", "redis-server.service": "redis-server.service",
+            "apache2@.service": "apache2@.service", "mysql@.service": "mariadb@.service",
+            "memcached.service": "/dev/null", "cron.service": "acme-cron.service",
+            "postfix@.service": "postfix.service"}
+
+
+@pytest.mark.parametrize("unit, read", [
+    ("php8.3-fpm.service", "php8.3-fpm.service"), ("nginx.service", "nginx.service"),
+    ("mysql.service", "mariadb.service"), ("redis.service", "redis-server.service"),
+    ("apache2@acme.service", "apache2@acme.service"), ("mysql@replica.service", "mariadb@replica.service"),
+    ("acme-api.service", "acme-api.service"),
+])
+def test_the_journal_of_a_service_behind_the_websites_follows_its_alias(unit, read):
+    assert policy.check_journal_unit({"acme-api.service"}, unit, SERVICES) == read
+
+
+def test_the_journal_of_a_service_must_be_on_the_list_and_on_the_host():
+    with pytest.raises(Refused, match=r"'sshd\.service' is neither .* nor a service behind the websites \(PHP-FPM, "
+                                      r"nginx, .*\) on this host; the units whose journal is readable here: "
+                                      r"acme-api\.service, apache2@\.service, cron\.service"):
+        policy.check_journal_unit({"acme-api.service"}, "sshd.service", SERVICES)
+    with pytest.raises(Refused, match="nor a service behind the websites"):
+        policy.check_journal_unit(set(), "httpd.service", SERVICES)   # on the list, not on this host
+    with pytest.raises(NotFound, match=r"'memcached\.service' is masked on this host .*: it never runs"):
+        policy.check_journal_unit(set(), "memcached.service", SERVICES)
+    with pytest.raises(Refused, match=r"'cron\.service' is an alias of 'acme-cron\.service', which is not a service "
+                                      r"behind the websites"):
+        policy.check_journal_unit(set(), "cron.service", SERVICES)
+    with pytest.raises(Refused, match=r"'postfix@\.service' is an alias of 'postfix\.service', which is not a "
+                                      r"template: 'postfix@main\.service' has no journal"):
+        policy.check_journal_unit(set(), "postfix@main.service", SERVICES)
+    assert "memcached.service" not in str(pytest.raises(Refused, policy.check_journal_unit, set(), "x.service",
+                                                        SERVICES).value)
+
+
+@pytest.mark.parametrize("unit", ["php8.3-fpm.service", "plesk-php83-fpm.service", "ea-php82-php-fpm.service",
+                                  "apache2@site.service", "httpd.service", "mariadb@a.service", "mysqld.service",
+                                  "redis-server@6380.service", "varnishncsa.service", "supervisord.service",
+                                  "crond.service"])
+def test_the_services_behind_the_websites(unit):
+    assert policy.site_service(unit)
+
+
+@pytest.mark.parametrize("unit", ["sshd.service", "php8.3-fpm.socket", "docker.service", "systemd-journald.service",
+                                  "phpmyadmin.service", "nginx-debug.service"])
+def test_other_services_are_not_behind_the_websites(unit):
+    assert not policy.site_service(unit)
+
+
 def test_a_template_is_refused_with_the_form_of_its_instances():
     with pytest.raises(Refused, match=r"is a template, which logs nothing itself: name one of its instances, "
                                       r"acme-jobs@<instance>\.service"):

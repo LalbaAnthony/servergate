@@ -304,10 +304,13 @@ PM2_HOMES = (
 
 LOG_SOURCES = Script(UNITS + PM2_HOMES + "true")
 
+# Every process the login user sees: pid, parent, seconds since it started, resident memory in KiB, user, command
+# line (nodeconfig.parse_discovery reads the section). The capacity and package tools read it alone.
+PROCESS_LIST = "echo '@@ processes'; ps -ww -eo pid,ppid,etimes,rss,user:32,args 2>&1; "
 # Processes, with their systemd unit, working directory, binary and listening sockets.
 PROCESSES = (
-    "echo '@@ processes'; ps -ww -eo pid,ppid,etimes,rss,user:32,args 2>&1; "
-    "echo '@@ cgroups'; grep -H -m 1 -E '^0::|name=systemd' /proc/[0-9]*/cgroup 2>/dev/null; "
+    PROCESS_LIST
+    + "echo '@@ cgroups'; grep -H -m 1 -E '^0::|name=systemd' /proc/[0-9]*/cgroup 2>/dev/null; "
     "echo '@@ links'; ls -l /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null; "
     "echo '@@ listening'; ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null; ss -xlp 2>/dev/null; ")
 

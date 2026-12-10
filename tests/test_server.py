@@ -12,7 +12,9 @@ from servergate.config import Config
 from servergate.server import INSTRUCTIONS, create_server
 from servergate.tools import registered
 from servergate.tools.declared import CONFIGURATION
-from servergate.tools.node import DISCOVERY, NODE_UNITS, RUNTIME
+from servergate.tools.capacity import CONNECTIONS, OOM_KILLS, PHP_FPM_CAPACITY
+from servergate.tools.node import DISCOVERY, JOURNAL_UNITS, RUNTIME
+from servergate.tools.system import PACKAGES, SCHEDULE
 
 
 def tool_names(config: Config) -> list[str]:
@@ -20,10 +22,10 @@ def tool_names(config: Config) -> list[str]:
 
 
 def test_server_exposes_the_tools_and_wordpress_and_pm2_status_only_when_configured():
-    base = ["composer_packages", "drift", "host_overview", "journal", "list_dir", "list_hosts", "log_summary", "logs",
-            "node_apps", "node_lockfiles", "node_runtime", "permissions",
-            "php_cli", "php_effective", "php_ini", "read_config_or_log", "sites", "system", "tls_certificates",
-            "uploads_php", "web_server_config", "wordpress_inventory"]
+    base = ["composer_packages", "connections", "drift", "host_overview", "journal", "list_dir", "list_hosts",
+            "log_summary", "logs", "node_apps", "node_lockfiles", "node_runtime", "oom_kills", "packages", "permissions",
+            "php_cli", "php_effective", "php_fpm_capacity", "php_ini", "read_config_or_log", "scheduled_tasks", "sites",
+            "system", "tls_certificates", "uploads_php", "web_server_config", "wordpress_inventory"]
     assert tool_names(Config()) == base
     assert tool_names(Config(wp_docroots=("/var/www/acme/",))) == sorted(base + ["wordpress"])
     assert tool_names(Config(pm2_status=True)) == sorted(base + ["pm2_status"])
@@ -54,7 +56,7 @@ def test_the_schema_hides_the_context_and_keeps_the_choices():
     for name, schema in schemas.items():
         assert "ctx" not in schema.get("properties", {}), name
     assert schemas["system"]["properties"]["what"]["enum"] == [
-        "os", "disk", "memory", "crontab", "listening_ports", "processes"]
+        "os", "disk", "inodes", "memory", "crontab", "listening_ports", "processes"]
     assert schemas["system"]["required"] == ["host", "what"]
     assert schemas["read_config_or_log"]["properties"]["tail_lines"]["type"] == "integer"
     assert next(tool for tool in listed if tool.name == "host_overview").description.startswith("Start here.")
@@ -91,7 +93,12 @@ def test_every_choice_of_every_tool_has_a_script(make_tools, host, spec):
     ("permissions", {}, CONFIGURATION.render().text),
     ("node_lockfiles", {}, DISCOVERY.render().text),
     ("node_runtime", {}, RUNTIME.render().text),
-    ("journal", {"unit": "acme-api.service"}, NODE_UNITS.render().text),
+    ("journal", {"unit": "acme-api.service"}, JOURNAL_UNITS.render().text),
+    ("oom_kills", {}, OOM_KILLS.render(minutes=1440).text),
+    ("php_fpm_capacity", {}, PHP_FPM_CAPACITY.render().text),
+    ("connections", {}, CONNECTIONS.render().text),
+    ("packages", {}, PACKAGES.render().text),
+    ("scheduled_tasks", {}, SCHEDULE.render().text),
     ("pm2_status", {}, "pm2 jlist"),
     ("log_summary", {"path": "/var/log/app.log", "kind": "errors"}, "tail -n 5000 -- /var/log/app.log"),
     ("read_config_or_log", {"path": "/var/log/app.log", "since_minutes": 5}, "tail -n 20000 -- /var/log/app.log"),

@@ -25,6 +25,10 @@ tz=$(cat /etc/timezone 2>/dev/null)
 [ -n "$tz" ] || tz=$(readlink /etc/localtime 2>/dev/null | sed 's|^.*zoneinfo/||')
 echo "timezone: ${{tz:-unknown}}"
 echo "login user: $(id -un)"
+m=''; case $(cat /sys/fs/selinux/enforce 2>/dev/null) in 1) m='SELinux enforcing';; 0) m='SELinux permissive';; esac
+[ "$(cat /sys/module/apparmor/parameters/enabled 2>/dev/null)" = Y ] && m="${{m:+$m, }}AppArmor enabled"
+if [ -n "$m" ]; then echo "security modules: $m: they can deny access that the Unix permissions allow; their \
+denials (the audit log, aa-status) are root's only"; else echo "security modules: no SELinux or AppArmor enabled"; fi
 for p in """ + PANELS + """; do
   d=${{p#*:}}; [ -e "$d" ] && echo "panel: ${{p%%:*}} ($d exists): site configuration may live outside the paths read"
 done
@@ -53,7 +57,8 @@ def list_hosts(ctx: Context) -> list[str]:
 @tool
 def host_overview(ctx: Context, host: str) -> str:
     """Start here. OS, hostname, uptime and load, CPUs, memory, server time and timezone (to read log
-    timestamps), login user, a hosting panel when one is installed, web servers, PHP versions, the node of the
-    login PATH, running PM2 daemons and Passenger found on the host, and where their configuration lives. Then call
+    timestamps), login user, SELinux or AppArmor when enabled, a hosting panel when one is installed, web servers,
+    PHP versions, the node of the login PATH, running PM2 daemons and Passenger found on the host, and where their
+    configuration lives. Then call
     `sites` for the websites, `node_apps` for the Node.js applications."""
     return ctx.ssh.text(host, OVERVIEW.render())

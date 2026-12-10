@@ -6,7 +6,7 @@ from conftest import SERVER_CLOCK, section
 
 from servergate.tools import node
 from servergate.tools.declared import CONFIGURATION
-from servergate.tools.node import DISCOVERY, JOURNAL, NODE_UNITS, PM2_STATUS, RUNTIME
+from servergate.tools.node import DISCOVERY, JOURNAL, JOURNAL_UNITS, PM2_STATUS, RUNTIME
 
 
 def test_node_apps_joins_services_pm2_passenger_and_processes_to_sites(tools, node_host):
@@ -90,7 +90,7 @@ def test_node_runtime(tools, host):
 
 
 def journal_host(host, unit, scope="system", minutes=0, lines=200, output=""):
-    host.scripts[NODE_UNITS.render().text] = (0, section("units"))
+    host.scripts[JOURNAL_UNITS.render().text] = (0, section("units"))
     values = {"unit": unit, "lines": lines, **({"minutes": minutes} if minutes else {})}
     script = JOURNAL[(scope, bool(minutes))].render(**values).text
     host.scripts[script] = (0, f"{SERVER_CLOCK}\n{output}")
@@ -105,7 +105,7 @@ JOURNAL_LINES = ("2026-12-05T09:58:00+0100 web1 node[812]: Error: connect ECONNR
 def test_journal_of_a_node_service(tools, host):
     script = journal_host(host, "acme-api.service", output=JOURNAL_LINES)
     out = tools.journal("acme-prod", "acme-api.service")
-    assert host.calls == [NODE_UNITS.render().text, script]
+    assert host.calls == [JOURNAL_UNITS.render().text, script]
     assert "--unit=acme-api.service --lines=200 " in script
     assert out == ("journal of acme-api.service (system unit), server time 2026-12-05 10:00:00 (UTC+0100)\n\n"
                    + JOURNAL_LINES.replace("hunter2", "[REDACTED]"))
@@ -128,15 +128,45 @@ def test_journal_of_an_instance_of_a_user_template_since_minutes_and_grep(tools,
 @pytest.mark.parametrize("unit", ["sshd.service", "--vacuum-size=1", "acme-api.service; reboot", "acme-api.service\n",
                                   "acme-jobs@.service", "*.service", "../acme-api.service"])
 def test_journal_refuses_what_is_not_a_node_service(tools, host, unit):
-    host.scripts[NODE_UNITS.render().text] = (0, section("units"))
+    host.scripts[JOURNAL_UNITS.render().text] = (0, section("units"))
     assert tools.journal("acme-prod", unit).startswith("REFUSED")
-    assert host.calls == [NODE_UNITS.render().text]
+    assert host.calls == [JOURNAL_UNITS.render().text]
+
+
+SERVICE_FILES = ("@@ services\n"
+                 "php8.3-fpm.service|/lib/systemd/system/php8.3-fpm.service\n"
+                 "mysql.service|/lib/systemd/system/mariadb.service\n"
+                 "mariadb.service|/lib/systemd/system/mariadb.service\n"
+                 "memcached.service|/dev/null\n")
+
+
+def test_journal_of_a_service_behind_the_websites_and_of_the_unit_an_alias_names(tools, host):
+    host.scripts[JOURNAL_UNITS.render().text] = (0, section("units") + SERVICE_FILES)
+    fpm = JOURNAL[("system", False)].render(unit="php8.3-fpm.service", lines=200).text
+    host.scripts[fpm] = (0, f"{SERVER_CLOCK}\n2026-12-05T09:59:00+0100 web1 php-fpm8.3[901]: WARNING: [pool acme] "
+                            "server reached pm.max_children setting (10)\n")
+    assert "server reached pm.max_children" in tools.journal("acme-prod", "php8.3-fpm.service")
+    mariadb = JOURNAL[("system", False)].render(unit="mariadb.service", lines=200).text
+    host.scripts[mariadb] = (0, f"{SERVER_CLOCK}\n")
+    out = tools.journal("acme-prod", "mysql.service")
+    assert host.calls[-2:] == [JOURNAL_UNITS.render().text, mariadb]
+    assert out.startswith("mysql.service is an alias of mariadb.service: the journal of mariadb.service follows\n\n"
+                          "journal of mariadb.service (system unit)")
+
+
+def test_journal_of_a_masked_or_absent_service(tools, host):
+    host.scripts[JOURNAL_UNITS.render().text] = (0, section("units") + SERVICE_FILES)
+    assert tools.journal("acme-prod", "memcached.service").startswith("NOT FOUND: 'memcached.service' is masked")
+    refused = tools.journal("acme-prod", "redis-server.service")
+    assert refused.startswith("REFUSED: 'redis-server.service' is neither") and "mariadb.service" in refused
+    assert tools.journal("acme-prod", "sshd.service").startswith("REFUSED")
+    assert host.calls == [JOURNAL_UNITS.render().text] * 3
 
 
 def test_journal_failures_are_returned(tools, host):
-    host.scripts[NODE_UNITS.render().text] = (255, "ssh: connect to host 203.0.113.10 port 22: timed out")
+    host.scripts[JOURNAL_UNITS.render().text] = (255, "ssh: connect to host 203.0.113.10 port 22: timed out")
     assert tools.journal("acme-prod", "acme-api.service").startswith("exit 255\n")
-    host.scripts[NODE_UNITS.render().text] = (0, section("units"))
+    host.scripts[JOURNAL_UNITS.render().text] = (0, section("units"))
     script = JOURNAL[("system", False)].render(unit="acme-api.service", lines=200).text
     host.scripts[script] = (1, "date: not found")
     assert tools.journal("acme-prod", "acme-api.service") == "exit 1\ndate: not found"
@@ -151,13 +181,13 @@ TWIN_UNITS = ("@@ units\n"
 
 
 def test_journal_of_a_name_that_is_both_a_system_and_a_user_service(tools, host):
-    host.scripts[NODE_UNITS.render().text] = (0, TWIN_UNITS)
+    host.scripts[JOURNAL_UNITS.render().text] = (0, TWIN_UNITS)
     system = JOURNAL[("system", False)].render(unit="acme-api.service", lines=20_000).text
     user = JOURNAL[("user", False)].render(unit="acme-api.service", lines=20_000).text
     host.scripts[system] = (0, f"{SERVER_CLOCK}\n{JOURNAL_LINES}")
     host.scripts[user] = (0, f"{SERVER_CLOCK}\n2026-12-05T09:59:50+0100 web1 node[1300]: Error: dev server crashed\n")
     out = tools.journal("acme-prod", "acme-api.service", lines=1, grep="error")
-    assert host.calls == [NODE_UNITS.render().text, system, user]
+    assert host.calls == [JOURNAL_UNITS.render().text, system, user]
     assert out == ("acme-api.service is both a system and a user service: the journal of each follows\n\n"
                    "journal of acme-api.service (system unit), server time 2026-12-05 10:00:00 (UTC+0100)\n"
                    "the newest 1 of 2 lines that contain 'error'\n\n"

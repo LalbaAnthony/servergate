@@ -16,6 +16,15 @@ def test_cgroup_unit(path, unit):
     assert systemd.cgroup_unit(path) == unit
 
 
+def test_service_files_name_the_unit_each_one_resolves_to():
+    assert systemd.service_files([
+        "mysql.service|/lib/systemd/system/mariadb.service", "mariadb.service|/lib/systemd/system/mariadb.service",
+        "memcached.service|/dev/null", "nginx.service|/etc/systemd/system/nginx.service",
+        "nginx.service|/lib/systemd/system/nginx.service", "redis.service|", "broken", "x.socket|/lib/x.socket",
+    ]) == {"mysql.service": "mariadb.service", "mariadb.service": "mariadb.service", "memcached.service": "/dev/null",
+           "nginx.service": "nginx.service"}
+
+
 def test_units_take_their_drop_ins_and_continuations():
     units = {unit.name: unit for unit in systemd.parse_units(confparse.sections(NODE_DISCOVERY)["units"])}
     api = units["acme-api.service"]

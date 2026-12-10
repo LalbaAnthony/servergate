@@ -14,21 +14,24 @@ from pathlib import Path
 import pytest
 
 import servergate
-from servergate import certificates, manifest, nodeconfig, packages, permissions, wpfiles
+from servergate import (capacity, certificates, confparse, logparse, manifest, network, nodeconfig, ospackages, packages,
+                        permissions, schedule, systemd, wpfiles)
 from servergate.output import redact, redact_documents
 from servergate.script import Script
 from servergate.ssh import RESOLVE_ALL
 from servergate.tools import declared
 from servergate.tools.active_lines import active_lines
+from servergate.tools.capacity import CONNECTIONS, OOM_KILLS
 from servergate.tools.declared import INCLUDE_MATCHES, INCLUDED_LINES, LOG_SOURCES, READ_FILES
 from servergate.tools.deployed import (DEPENDENCY_LINES, MANIFEST, STAT_PATHS, UPLOADS_MATCHES, UPLOADS_WALK,
                                        WP_HEADERS, WP_MATCHES)
 from servergate.tools.files import GZIP, READ_RANGE
 from servergate.tools.hosts import OVERVIEW
 from servergate.tools.logs import LOG_FILES
-from servergate.tools.node import DISCOVERY, PM2_STATUS
+from servergate.tools.node import DISCOVERY, PM2_STATUS, SERVICES
 from servergate.tools.reading import SCAN_FILE
 from servergate.tools.sites import TLS_HANDSHAKES
+from servergate.tools.system import PACKAGES, SCHEDULE
 
 
 posix_sh = pytest.mark.skipif(sys.platform == "win32", reason="runs the remote scripts under a local POSIX sh")
@@ -66,14 +69,17 @@ def test_every_script_is_collected():
                      "servergate.tools.files.GZIP['context']", "servergate.tools.files.GZIP['range']",
                      "servergate.tools.reading.SCAN_GZIP", "servergate.tools.logs.LOG_FILES",
                      "servergate.ssh.RESOLVE_ALL", "servergate.tools.declared.DISCOVERY", "servergate.tools.node.RUNTIME",
-                     "servergate.tools.node.NODE_UNITS", "servergate.tools.declared.LOG_SOURCES",
+                     "servergate.tools.node.JOURNAL_UNITS", "servergate.tools.declared.LOG_SOURCES",
                      "servergate.tools.declared.READ_FILES", "servergate.tools.node.PM2_STATUS",
                      "servergate.tools.node.JOURNAL[('system', True)]", "servergate.tools.node.JOURNAL[('user', False)]",
                      "servergate.tools.deployed.WP_MATCHES", "servergate.tools.deployed.WP_HEADERS",
                      "servergate.tools.deployed.UPLOADS_MATCHES", "servergate.tools.deployed.UPLOADS_WALK",
                      "servergate.tools.deployed.DEPENDENCY_LINES", "servergate.tools.deployed.STAT_PATHS",
                      "servergate.tools.deployed.MANIFEST", "servergate.tools.declared.INCLUDE_MATCHES",
-                     "servergate.tools.declared.INCLUDED_LINES", "servergate.tools.sites.TLS_HANDSHAKES"):
+                     "servergate.tools.declared.INCLUDED_LINES", "servergate.tools.sites.TLS_HANDSHAKES",
+                     "servergate.tools.system.SYSTEM['inodes']", "servergate.tools.system.PACKAGES",
+                     "servergate.tools.system.SCHEDULE", "servergate.tools.capacity.OOM_KILLS",
+                     "servergate.tools.capacity.PHP_FPM_CAPACITY", "servergate.tools.capacity.CONNECTIONS"):
         assert expected in names, expected
 
 
@@ -444,3 +450,169 @@ def test_the_handshake_script_runs_only_with_openssl_1_1_1_or_later(tmp_path, ve
         assert shake.rc == 0 and shake.chain == [["CN = acme.example", "CN = R3"]] and shake.verify == "21 (x)"
         assert shake.names == ["acme.example"] and shake.not_after == "Mar  1 12:00:00 2027 GMT"
     assert list(tmp_path.iterdir()) == [binaries]   # nothing written in HOME: no ~/.rnd
+
+
+# -- system and capacity (tools/system.py, tools/capacity.py, the services of tools/node.py) ------------------------
+
+def fake_binaries(tmp_path, programs: dict[str, str]) -> Path:
+    """A directory of fake programs, each a sh script, to put first on PATH."""
+    binaries = tmp_path / "bin"
+    binaries.mkdir(exist_ok=True)
+    for name, body in programs.items():
+        (binaries / name).write_text("#!/bin/sh\n" + body)
+        (binaries / name).chmod(0o755)
+    return binaries
+
+
+def run_with(script: str, binaries: Path, home: Path, path: str | None = None) -> str:
+    search = f"{binaries}:{os.environ.get('PATH', '/usr/bin:/bin')}" if path is None else path
+    return subprocess.run([shutil.which("sh") or "/bin/sh", "-c", script], capture_output=True, text=True, timeout=60,
+                          env={"PATH": search, "HOME": str(home)}).stdout
+
+
+@posix_sh
+def test_overview_names_the_security_modules():
+    out = run_sh(OVERVIEW.render().text)
+    assert re.search(r"\nsecurity modules: (no SELinux or AppArmor enabled|.*denials .* are root's only)\n", out)
+
+
+FAKE_SS = """\
+case "$1" in
+-tln) printf '%s\\n' 'State Recv-Q Send-Q Local Address:Port Peer Address:Port Process' \\
+        'LISTEN 0 511 0.0.0.0:443 0.0.0.0:*' 'LISTEN 3 80 127.0.0.1:3306 0.0.0.0:*';;
+-tan) printf '%s\\n' 'State Recv-Q Send-Q Local Address:Port Peer Address:Port Process' \\
+        'LISTEN 0 511 0.0.0.0:443 0.0.0.0:*' 'ESTAB 0 0 203.0.113.10:443 198.51.100.7:51234' \\
+        'ESTAB 0 0 [::ffff:203.0.113.10]:443 [::ffff:198.51.100.8]:51999' \\
+        'ESTAB 0 0 127.0.0.1:44321 127.0.0.1:3306' 'TIME-WAIT 0 0 203.0.113.10:40000 192.0.2.80:443';;
+-xln) printf '%s\\n' 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process' \\
+        'u_str LISTEN 0 4096 /run/php/php8.3-fpm.sock 23400 * 0';;
+-xan) printf '%s\\n' 'Netid State Recv-Q Send-Q Local Address:Port Peer Address:Port Process' \\
+        'u_str ESTAB 0 0 /run/php/php8.3-fpm.sock 23456 * 23455' 'u_str ESTAB 0 0 * 23455 * 23456';;
+esac
+"""
+
+
+@posix_sh
+def test_the_connection_counts_leave_the_remote_addresses_on_the_host(tmp_path):
+    binaries = fake_binaries(tmp_path, {"ss": FAKE_SS})
+    out = run_with(CONNECTIONS.render().text, binaries, tmp_path)
+    assert "198.51.100" not in out and "192.0.2.80" not in out
+    found = confparse.sections(out)
+    counts = network.parse_counts(found["tcp"], found["unix"])
+    assert counts.inbound == {443: {"ESTAB": 2}}
+    assert counts.outbound == {3306: {"ESTAB": 1}, 443: {"TIME-WAIT": 1}}
+    assert counts.unix == {"/run/php/php8.3-fpm.sock": {"ESTAB": 1}}
+    listeners = network.parse_listeners(found["listen"], found["listen-unix"])
+    assert [(item.address, item.waiting) for item in listeners] == [("0.0.0.0:443", 0), ("127.0.0.1:3306", 3),
+                                                                   ("/run/php/php8.3-fpm.sock", 0)]
+
+
+FAKE_JOURNALCTL = """\
+echo "args: $*" >&2
+echo '2026-12-05T09:12:01+0100 acme-prod kernel: Out of memory: Killed process 4242 (php-fpm8.3) total-vm:1kB, \
+anon-rss:2048kB, file-rss:0kB, shmem-rss:0kB, UID:1001 pgtables:1kB oom_score_adj:0'
+echo '2026-12-05T09:12:02+0100 acme-prod kernel: eth0: link up'
+"""
+FAKE_DMESG = "echo 'dmesg: read kernel buffer failed: Operation not permitted' >&2; exit 1\n"
+
+
+@posix_sh
+def test_the_oom_script_keeps_the_oom_lines_of_the_kernel(tmp_path):
+    binaries = fake_binaries(tmp_path, {"journalctl": FAKE_JOURNALCTL, "dmesg": FAKE_DMESG})
+    out = run_with(OOM_KILLS.render(minutes=60).text, binaries, tmp_path)
+    clock, rest = logparse.read_clock(out)
+    found = confparse.sections(rest)
+    assert clock is not None and list(found)[:6] == ["users", "uptime", "journal", "dmesg", "pressure", "meminfo"]
+    assert "units" in found and found["dmesg"] == ["dmesg: read kernel buffer failed: Operation not permitted"]
+    assert len(found["journal"]) == 1 and "link up" not in out
+    assert any(line.startswith("root:0") for line in found["users"])
+    assert capacity.parse_meminfo(found["meminfo"]).total
+    assert [kill.pid for kill in capacity.kernel_log(found, clock, 60 * 24 * 365).kills] == [4242]
+    assert all(line.split()[0] in ("cpu", "memory", "io") for line in found["pressure"])
+
+
+@posix_sh
+def test_the_schedule_script_reads_crontabs_cron_files_and_timers(tmp_path):
+    etc = tmp_path / "etc"
+    (etc / "cron.d").mkdir(parents=True)
+    (etc / "cron.daily").mkdir()
+    (etc / "systemd" / "system" / "timers.target.wants").mkdir(parents=True)
+    (etc / "debian_version").write_text("12.8\n")
+    (etc / "crontab").write_text("# comment\nSHELL=/bin/sh\n17 * * * * root cd / && run-parts /etc/cron.hourly\n")
+    (etc / "cron.d" / "acme").write_text("*/5 * * * * www-data php /var/www/acme/wp-cron.php\n")
+    (etc / "cron.d" / "acme").chmod(0o644)
+    (etc / "cron.d" / "backup.sh").write_text("0 3 * * * root /usr/local/bin/backup")
+    (etc / "cron.d" / "backup.sh").chmod(0o664)
+    (etc / "cron.daily" / "logrotate").write_text("#!/bin/sh\n")
+    (etc / "cron.daily" / "logrotate").chmod(0o755)
+    (etc / "cron.daily" / "off").write_text("#!/bin/sh\n")
+    (etc / "cron.daily" / "off").chmod(0o644)
+    units = etc / "systemd" / "system"
+    (units / "acme-queue.timer").write_text("[Timer]\n# every minute\nOnUnitActiveSec=1min\nUnit=acme-jobs.service\n")
+    (units / "acme-jobs.service").write_text("[Service]\nUser=acme\nEnvironment=TOKEN=x\n"
+                                             "ExecStart=/usr/bin/php artisan queue:work\n")
+    (units / "timers.target.wants" / "acme-queue.timer").symlink_to(units / "acme-queue.timer")
+    (units / "masked.timer").symlink_to("/dev/null")
+    script = SCHEDULE.render().text.replace("/etc/", f"{etc}/")
+    out = run_with(script, fake_binaries(tmp_path, {}), tmp_path)
+    found = schedule.parse(out, None)
+    assert found is not None and found.debian
+    assert [(task.title, task.user, task.command) for task in found.tasks][:3] == [
+        (f"{etc}/crontab:3", "root", "cd / && run-parts /etc/cron.hourly"),
+        (f"{etc}/cron.d/acme:1", "www-data", "php /var/www/acme/wp-cron.php"),
+        (f"{etc}/cron.d/backup.sh:1", "root", "/usr/local/bin/backup")]
+    assert any("INSECURE MODE" in problem for problem in found.files)
+    assert any("ends without a line break" in problem for problem in found.files)
+    assert not any("/cron.d/acme" in problem for problem in found.files)
+    assert found.periodic == {f"{etc}/cron.daily": [("logrotate", ""), ("off", "not executable")]}
+    timer = next(task for task in found.timers if task.title.startswith("acme-queue.timer"))
+    assert (timer.user, timer.command, timer.schedule) == (
+        "acme", "/usr/bin/php artisan queue:work", "OnUnitActiveSec=1min, Unit=acme-jobs.service")
+    assert not any("no .wants directory" in note for note in timer.notes)
+    assert "TOKEN" not in out and "masked.timer is masked (a link to /dev/null): it never starts" in found.notes
+
+
+FAKE_DPKG_QUERY = "printf 'ii |php8.3-fpm|8.3.14-1\\nii |nginx|1.22.1-9\\n'\n"
+
+
+@posix_sh
+def test_the_packages_script_reads_dpkg(tmp_path):
+    binaries = fake_binaries(tmp_path, {"dpkg-query": FAKE_DPKG_QUERY})
+    found = ospackages.parse(run_with(PACKAGES.render().text, binaries, tmp_path))
+    assert found is not None and found.manager == "dpkg" and found.kernel and found.processes
+    assert [(package.name, package.version) for package in found.packages] == [("php8.3-fpm", "8.3.14-1"),
+                                                                              ("nginx", "1.22.1-9")]
+
+
+@posix_sh
+@pytest.mark.parametrize("uid, ran", [("0", False), ("1000", True)])
+def test_the_packages_script_runs_rpm_for_a_login_user_other_than_root_only(tmp_path, uid, ran):
+    binaries = fake_binaries(tmp_path, {"rpm": "echo 'php-fpm|8.1.27-1.el9|1733300000'\n",
+                                        "id": f"echo {uid}\n"})
+    for program in ("date", "uname", "ls", "cat", "stat", "ps"):
+        (binaries / program).symlink_to(shutil.which(program))
+    found = ospackages.parse(run_with(PACKAGES.render().text, binaries, tmp_path, path=str(binaries)))
+    assert found is not None and found.manager == "rpm"
+    assert bool(found.packages) == ran and any("root: rpm is not run" in note for note in found.notes) == (not ran)
+
+
+@posix_sh
+def test_the_services_script_resolves_aliases_and_masked_units(tmp_path):
+    first, second = tmp_path / "etc", tmp_path / "lib"
+    first.mkdir()
+    second.mkdir()
+    (second / "mariadb.service").write_text("[Service]\n")
+    (second / "mysql.service").symlink_to("mariadb.service")
+    (second / "nginx.service").write_text("[Service]\n")
+    (first / "nginx.service").write_text("[Service]\n")
+    (first / "memcached.service").symlink_to("/dev/null")
+    (second / "sshd.service").write_text("[Service]\n")
+    (second / "apache2@.service").write_text("[Service]\n")
+    script = (Script(SERVICES + "true").render().text.replace("/usr/lib/systemd/system", f"{tmp_path}/none")
+              .replace("/etc/systemd/system", str(first)).replace("/lib/systemd/system", str(second)))
+    lines = run_sh(script).splitlines()
+    assert lines[0] == "@@ services" and sorted(lines[1:]) == sorted([
+        f"apache2@.service|{second}/apache2@.service", f"mariadb.service|{second}/mariadb.service",
+        f"mysql.service|{second}/mariadb.service", f"nginx.service|{first}/nginx.service",
+        "memcached.service|/dev/null"])
+    assert systemd.service_files(lines[1:])["mysql.service"] == "mariadb.service"
