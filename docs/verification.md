@@ -269,6 +269,21 @@ Windows 11, uv 0.13.13, CPython 3.14.6; Linux in Docker, image `ghcr.io/astral-s
 
 Not run: any host, and so no `servergate doctor --host`; a real OOM kill, so the kernel lines parsed are modelled on the format of kernels 5.x and 6.x (`oom-kill:` line, `Killed process ... UID:`), not captured; a host without PSI or with PSI disabled at boot; `journalctl` and `dmesg` as a user outside `adm` and `systemd-journal` (their messages are as documented); RHEL's cronie and rpm, so the claim that rpm as root may write `/var/lib/rpm/__db.*` comes from the Berkeley DB backend's behaviour, not from a run, and rpm as another user was not run either; a real `ss` against busy sockets; Plesk's and cPanel's PHP-FPM service names in `journal`.
 
+### CI failure of the release workflow on `main`: the schedule script test as a non-root user, branch `develop`, 10 December 2026
+
+The release run on `main` failed in `uv run --locked pytest`. `test_the_schedule_script_reads_crontabs_cron_files_and_timers` wrote its cron files as the user running the tests, root in the Docker run above and `runner` on GitHub Actions, so the schedule parser rightly named every file of `cron.d` `WRONG FILE OWNER`, `cron.d/acme` included. The test now puts a fake `stat` first on `PATH` that reports root as the owner for the `%a|%U` format the script asks and hands every other call to the real `stat`; the owner rule itself stays covered by `tests/test_schedule.py`.
+
+Windows 11, uv 0.13.13, CPython 3.14.6; Linux in Docker, image `ubuntu:24.04` (`dash` as `sh`) with uv, a copy of the working tree, once as root and once as a uid 1001 `runner` user in `adm` and `systemd-journal`, with `iproute2`, `systemd`, `cron`, `nginx`, `apache2`, `php8.3-fpm`, `nodejs` and `apparmor` installed, PHP-FPM, nginx and a Node.js server listening on port 3000 running, and `/var/run/reboot-required` present.
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv run --locked pytest` before the fix, Linux, uid 1001                                              | 1 failed, 1033 passed: the schedule script test, the failure of CI                                  |
+| `uv run --locked pytest` after the fix, Linux, uid 1001                                               | 1034 passed, none skipped                                                                           |
+| `uv run --locked pytest` after the fix, Linux, root                                                   | 1034 passed, none skipped                                                                           |
+| `uv run --locked pytest` after the fix, Windows                                                       | 1010 passed, 24 skipped (the POSIX `sh` tests, skipped on Windows by design)                        |
+
+Not run: the GitHub Actions runner itself, whose log needs an authenticated download; AppArmor enabled in the kernel, which Docker Desktop's kernel does not offer, so the AppArmor line of `host_overview` was checked against the test's pattern by reading, not by a run.
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.

@@ -554,7 +554,12 @@ def test_the_schedule_script_reads_crontabs_cron_files_and_timers(tmp_path):
     (units / "timers.target.wants" / "acme-queue.timer").symlink_to(units / "acme-queue.timer")
     (units / "masked.timer").symlink_to("/dev/null")
     script = SCHEDULE.render().text.replace("/etc/", f"{etc}/")
-    out = run_with(script, fake_binaries(tmp_path, {}), tmp_path)
+    # The files belong to whoever runs the test: root on a container, `runner` on CI. Cron ignores a cron.d file
+    # not owned by root, so the fake stat reports root as their owner and passes every other call through.
+    real_stat = shutil.which("stat")
+    fake_stat = (f"if [ \"$1\" = -c ] && [ \"$2\" = '%a|%U' ]; then "
+                 f"printf '%s|root\\n' \"$('{real_stat}' -c %a -- \"$4\")\"; else '{real_stat}' \"$@\"; fi\n")
+    out = run_with(script, fake_binaries(tmp_path, {"stat": fake_stat}), tmp_path)
     found = schedule.parse(out, None)
     assert found is not None and found.debian
     assert [(task.title, task.user, task.command) for task in found.tasks][:3] == [
