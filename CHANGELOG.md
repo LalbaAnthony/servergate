@@ -2,6 +2,16 @@
 
 From 0.1.0 on, the release workflow writes each section from the Conventional Commits merged into `main`: do not edit it by hand. See "Releasing" in [docs/development.md](docs/development.md).
 
+## v0.4.0 (2026-12-10)
+
+### Feat
+
+- **webconfig**: add tls_certificates and follow include lines
+
+### Fix
+
+- **tests**: stub stat so the schedule script test passes as non-root
+
 ## v0.3.1 (2026-12-08)
 
 ### Fix
