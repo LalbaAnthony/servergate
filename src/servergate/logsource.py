@@ -24,6 +24,7 @@ class DeclaredLog:
     owner: str            # what writes it: "access log of nginx site acme.example"
     source: str           # file:line
     note: str = ""        # why `path` is None, or what was assumed to build it
+    presumed: bool = False   # named by no line: where an application writes next to a docroot (policy.DOCROOT_LOGS)
 
 
 def log_path(written: str, file: str) -> tuple[str | None, str]:
@@ -41,6 +42,8 @@ def log_path(written: str, file: str) -> tuple[str | None, str]:
         note = f"${{APACHE_LOG_DIR}} read as {APACHE_LOG_DIR}, its value in Debian's /etc/apache2/envvars"
     if "$" in value:
         return None, "written with a variable"
+    if "*" in value or "?" in value:
+        return None, "written with a wildcard"
     if not value.startswith("/"):
         root = next((root for root in SERVER_ROOTS if file.startswith(root + "/")), None)
         if root is None:

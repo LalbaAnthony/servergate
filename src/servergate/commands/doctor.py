@@ -135,6 +135,9 @@ def run(directory: Path, host: str | None) -> int:
                 ("host outside this repository", "system", {"host": "not-an-allowed-host", "what": "os"}),
                 ("journal of a service that does not start Node.js", "journal", {"host": host, "unit": "sshd.service"}),
                 ("option injection in a journal unit", "journal", {"host": host, "unit": "--vacuum-size=1"}),
+                ("drift of a directory the host does not declare", "drift", {"host": host, "root": "/etc"}),
+                ("drift against a directory out of the repository", "drift",
+                 {"host": host, "root": "/etc", "path": "../.."}),
             ):
                 out, _ = client.call(tool, **arguments)
                 check(f"refused: {label}", out.startswith("REFUSED"), out)

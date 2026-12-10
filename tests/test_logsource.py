@@ -13,6 +13,8 @@ from servergate import logsource
     ("${OTHER_DIR}/x.log", "/etc/apache2/apache2.conf", None, "written with a variable"),
     ("logs/error.log", "/etc/nginx/nginx.conf", None, "a relative path, not resolved"),
     ("/dev/stdout", "/etc/nginx/nginx.conf", None, "not a regular file"),
+    ("/var/log/nginx/*.log", "/etc/nginx/nginx.conf", None, "written with a wildcard"),   # only DOCROOT_LOGS has one
+    ("/var/log/nginx/acme?.log", "/etc/nginx/nginx.conf", None, "written with a wildcard"),
 ])
 def test_log_path(written, file, path, note):
     assert logsource.log_path(written, file) == (path, note)

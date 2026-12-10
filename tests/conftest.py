@@ -256,7 +256,7 @@ def apache_configuration() -> str:
     return APACHE_CONFIGURATION
 
 
-# A Node.js host, as tools.node.DISCOVERY prints it for the login user deploy:
+# A Node.js host, as tools.declared.DISCOVERY prints it for the login user deploy:
 # - acme-api.service runs node from nvm in /srv/acme-api, listens on 127.0.0.1:3000 and /run/acme/ws.sock, writes
 #   its standard error to a file, and has a drop-in;
 # - pm2-deploy.service (`pm2 startup`) starts the PM2 daemon of /home/deploy/.pm2, whose dump.pm2 lists acme-web

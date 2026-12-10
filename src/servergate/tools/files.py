@@ -48,8 +48,9 @@ def read_config_or_log(ctx: Context, host: str, path: str, grep: str = "", tail_
                        from_line: int = 0, since_minutes: int = 0) -> str:
     """Read a file under /etc/nginx, /etc/apache2, /etc/httpd, /etc/php, /var/log (and the extra roots configured
     for this repository), or a log file that the nginx, Apache or PHP configuration, a systemd unit of a Node.js
-    application or a PM2 dump declares elsewhere, with its rotations (`logs` lists them). A .gz file is
-    decompressed.
+    application or a PM2 dump declares elsewhere, or that an application writes next to a docroot (WordPress's
+    wp-content/debug.log, Laravel's storage/logs, Symfony's var/log), with its rotations (`logs` lists them). A .gz
+    file is decompressed.
     - By default: the last `tail_lines` lines (1 to 2000).
     - `grep`: every line containing that fixed string, case-insensitive, with line numbers (500 at most), and
       `context` lines before and after each (0 to 20).

@@ -22,7 +22,7 @@ from typing import Any, Iterable
 from servergate import confparse, passenger, pm2, systemd, webconfig
 from servergate.logsource import DeclaredLog, declared_log
 from servergate.pm2 import Pm2App, text_of
-from servergate.policy import APP_FILES, PM2_FILES, DeclaredKind
+from servergate.policy import APP_MANIFESTS, PM2_FILES, DeclaredKind
 from servergate.systemd import Unit
 from servergate.webconfig import Configuration, Site
 
@@ -161,6 +161,7 @@ class App:
     logs: list[str] = field(default_factory=list)
     files: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    writes: list[str] = field(default_factory=list)   # log files its own user writes: the PM2 out and error logs
 
 
 # -- small helpers ---------------------------------------------------------------------------------------------
@@ -332,9 +333,9 @@ def parse_pm2(found: Discovery, lines: list[str]) -> None:
 
 @dataclass(frozen=True)
 class Wanted:
-    """A file to read: `name` directly inside `directory`, which the host declares as a `kind` of directory."""
+    """A file to read: `name`, a path relative to `directory`, which the host declares as a `kind` of directory."""
 
-    kind: DeclaredKind           # "app" (APP_FILES), "pm2" (PM2_FILES) or "docroot" (.htaccess)
+    kind: DeclaredKind           # "app", "pm2", "docroot" here; "wordpress", "uploads", "composer" in tools/deployed.py
     directory: str
     name: str
 
@@ -344,7 +345,7 @@ def wanted_dumps(found: Discovery) -> list[Wanted]:
 
 
 def wanted_app_files(roots: Iterable[str]) -> list[Wanted]:
-    return [Wanted("app", posixpath.normpath(root), name) for root in roots for name in APP_FILES]
+    return [Wanted("app", posixpath.normpath(root), name) for root in roots for name in APP_MANIFESTS]
 
 
 def app_roots(found: Discovery, configuration: Configuration | None) -> list[str]:
@@ -572,6 +573,7 @@ def pm2_apps(found: Discovery, home: Pm2Home, claimed: set[int]) -> list[App]:
                     for path, label in ((entry.out_log, "output"), (entry.err_log, "error output"),
                                         (posixpath.join(home.path, "pm2.log"), "the PM2 daemon: crashes and restarts"))
                     if path and path != "/dev/null"]
+        app.writes = [path for path in (entry.out_log, entry.err_log) if path.startswith("/")]
         apps.append(app)
     leftover = [process for process in children if process.pid not in claimed]
     if leftover:
@@ -688,7 +690,7 @@ def add_files(app: App, files: dict[Wanted, File]) -> None:
         app.files.append("its root directory is not known: package.json not read")
         return
     looked = False
-    for name in APP_FILES:
+    for name in APP_MANIFESTS:
         read = files.get(Wanted("app", posixpath.normpath(app.root), name))
         if read is None:
             continue
@@ -700,7 +702,7 @@ def add_files(app: App, files: dict[Wanted, File]) -> None:
         elif read.body is not None and read.body.strip():
             app.files.append(f"{read.path}: {read.body.strip().splitlines()[0]}")
     if looked and not app.files:
-        app.files.append(f"none of {', '.join(APP_FILES)} in {app.root}")
+        app.files.append(f"none of {', '.join(APP_MANIFESTS)} in {app.root}")
 
 
 def link_sites(found: Discovery, configuration: Configuration, apps: list[App]) -> None:

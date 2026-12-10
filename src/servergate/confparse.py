@@ -11,6 +11,11 @@ from dataclasses import dataclass
 from typing import Iterable
 
 SECTION = "@@ "            # a line `@@ <name>` opens a section of a script's output
+# The last character of each line that the scripts of tools/deployed.py and declared.matching print. Redaction masks
+# the value after a name that suggests a secret, and when that name ends its line (`"node_modules/jsonwebtoken"`, a
+# directory named `tokens`) the value it masks is the start of the next line. A last character that is neither a space
+# nor a separator ends the mask on its own line: a line that lost its seal was masked, the lines after it are whole.
+SEAL = "|"
 
 LINE = re.compile(r"^(/[^:]*):(\d+):(.*)$")
 HEADER = re.compile(r"^\[([^\]]+)\]$")
@@ -58,3 +63,10 @@ def config_lines(raws: Iterable[str]) -> tuple[list[Line], list[str]]:
         else:
             other.append(raw)
     return lines, other
+
+
+def unseal(line: str) -> tuple[str, bool]:
+    """A line without its SEAL, and whether it had it: one without it was masked at its end by redaction."""
+    if line.endswith(SEAL):
+        return line[:-len(SEAL)], True
+    return line, False

@@ -20,8 +20,10 @@ def tool_names(config: Config) -> list[str]:
 
 
 def test_server_exposes_the_tools_and_wordpress_and_pm2_status_only_when_configured():
-    base = ["host_overview", "journal", "list_dir", "list_hosts", "log_summary", "logs", "node_apps", "node_runtime",
-            "php_cli", "php_effective", "php_ini", "read_config_or_log", "sites", "system", "web_server_config"]
+    base = ["composer_packages", "drift", "host_overview", "journal", "list_dir", "list_hosts", "log_summary", "logs",
+            "node_apps", "node_lockfiles", "node_runtime", "permissions",
+            "php_cli", "php_effective", "php_ini", "read_config_or_log", "sites", "system", "uploads_php",
+            "web_server_config", "wordpress_inventory"]
     assert tool_names(Config()) == base
     assert tool_names(Config(wp_docroots=("/var/www/acme/",))) == sorted(base + ["wordpress"])
     assert tool_names(Config(pm2_status=True)) == sorted(base + ["pm2_status"])
@@ -42,7 +44,7 @@ def test_tool_module_has_no_free_command_parameter():
         assert parameters[0] == "ctx", spec.name
         assert set(parameters[1:]) <= {"host", "what", "grep", "sapi", "server", "path", "tail_lines", "docroot",
                                        "site", "directive", "context", "from_line", "since_minutes", "kind",
-                                       "lines", "unit"}, spec.name
+                                       "lines", "unit", "root"}, spec.name
 
 
 def test_the_schema_hides_the_context_and_keeps_the_choices():
@@ -65,7 +67,7 @@ def test_every_choice_of_every_tool_has_a_script(make_tools, host, spec):
     hints = typing.get_type_hints(spec.function)
     parameters = list(inspect.signature(spec.function).parameters)[1:]
     sample = {"host": "acme-prod", "path": "/var/log/app.log", "docroot": "/var/www/acme", "site": "acme.example",
-              "unit": "acme-api.service"}
+              "unit": "acme-api.service", "root": "/var/www/acme/current/public"}
     choices = {name: typing.get_args(hints[name]) for name in parameters
                if typing.get_origin(hints[name]) is typing.Literal}
     base = {name: sample[name] for name in parameters if name in sample}
@@ -82,6 +84,11 @@ def test_every_choice_of_every_tool_has_a_script(make_tools, host, spec):
     ("php_effective", {"site": "acme.example"}, CONFIGURATION.render().text),
     ("logs", {}, CONFIGURATION.render().text),
     ("node_apps", {}, DISCOVERY.render().text),
+    ("wordpress_inventory", {}, CONFIGURATION.render().text),
+    ("uploads_php", {}, CONFIGURATION.render().text),
+    ("composer_packages", {}, CONFIGURATION.render().text),
+    ("permissions", {}, CONFIGURATION.render().text),
+    ("node_lockfiles", {}, DISCOVERY.render().text),
     ("node_runtime", {}, RUNTIME.render().text),
     ("journal", {"unit": "acme-api.service"}, NODE_UNITS.render().text),
     ("pm2_status", {}, "pm2 jlist"),

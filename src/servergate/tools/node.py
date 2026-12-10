@@ -10,54 +10,16 @@ agent names.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-
-from servergate import confparse, logparse, nodeconfig, pm2, policy, systemd, webconfig
+from servergate import confparse, logparse, nodeconfig, pm2, policy, systemd
 from servergate.config import Config
-from servergate.nodeconfig import Discovery, File, Wanted
 from servergate.output import Failed, NotFound, clip
 from servergate.script import Script
 from servergate.ssh import new_marker
-from servergate.tools.declared import PM2_HOMES, UNITS, documents, fetch, web_configuration_if_readable
+from servergate.tools.declared import DISCOVERY, RUNTIMES, UNITS, documents, inspect  # noqa: F401  DISCOVERY: tests
 from servergate.tools.reading import MAX_LINES, MAX_SINCE_MINUTES, SCAN_LINES, bounded
 from servergate.tools.registry import Context, tool
 
-# Braces of shell parameter expansions are doubled: the templates go through str.format (script.py).
-PROCESSES = (
-    "echo '@@ processes'; ps -ww -eo pid,ppid,etimes,rss,user:32,args 2>&1; "
-    "echo '@@ cgroups'; grep -H -m 1 -E '^0::|name=systemd' /proc/[0-9]*/cgroup 2>/dev/null; "
-    "echo '@@ links'; ls -l /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null; "
-    "echo '@@ listening'; ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null; ss -xlp 2>/dev/null; ")
-
-# Node.js installations: the login PATH, the distribution, n, nvm, volta, fnm, asdf, Plesk, CloudLinux, cPanel.
-# `-v` runs only when the binary and its directory belong to root or to the login user; the global packages of each
-# are read from their package.json.
-NODE_PLACES = ("/usr/bin/node /usr/bin/nodejs /usr/local/bin/node /usr/local/n/versions/node/*/bin/node "
-               "/usr/local/nvm/versions/node/*/bin/node /opt/nvm/versions/node/*/bin/node "
-               "\"$HOME\"/.nvm/versions/node/*/bin/node /home/*/.nvm/versions/node/*/bin/node "
-               "\"$HOME\"/.volta/tools/image/node/*/bin/node /home/*/.volta/tools/image/node/*/bin/node "
-               "\"$HOME\"/.local/share/fnm/node-versions/*/installation/bin/node "
-               "/home/*/.local/share/fnm/node-versions/*/installation/bin/node "
-               "\"$HOME\"/.asdf/installs/nodejs/*/bin/node /home/*/.asdf/installs/nodejs/*/bin/node "
-               "/opt/plesk/node/*/bin/node /opt/alt/alt-nodejs*/root/usr/bin/node /opt/cpanel/ea-nodejs*/bin/node")
-VERSION_LINE = "grep -H -m 1 -E '^[[:space:]]*\"version\"[[:space:]]*:' -- "
-RUNTIMES = (
-    "echo '@@ runtimes'; echo \"user $(id -un)|$(id -u)|$HOME\"; echo \"path $(command -v node 2>/dev/null)\"; "
-    "me=$(id -u); seen=' '; "
-    "for b in $(command -v node 2>/dev/null) $(command -v nodejs 2>/dev/null) " + NODE_PLACES + "; do "
-    "[ -f \"$b\" ] && [ -x \"$b\" ] || continue; r=$(readlink -f -- \"$b\") || continue; "
-    "case \"$seen\" in *\" $r \"*) continue;; esac; seen=\"$seen$r \"; "
-    "ok=1; for x in \"$r\" \"${{r%/*}}\"; do u=$(stat -c %u -- \"$x\" 2>/dev/null); "
-    "[ \"$u\" = 0 ] || [ \"$u\" = \"$me\" ] || ok=0; done; "
-    "v=''; [ \"$ok\" = 1 ] && v=$(NODE_OPTIONS= \"$r\" -v 2>/dev/null); "
-    "echo \"runtime $b|$r|$(stat -c %U -- \"$r\" 2>/dev/null)|$v\"; echo \"globals $r\"; p=${{r%/bin/*}}; "
-    + VERSION_LINE + "\"$p\"/lib/node_modules/*/package.json \"$p\"/lib/node_modules/@*/*/package.json "
-    "\"$p\"/share/nodejs/npm/package.json 2>/dev/null; "
-    "[ \"$p\" = /usr ] && " + VERSION_LINE + "/usr/local/lib/node_modules/*/package.json "
-    "/usr/local/lib/node_modules/@*/*/package.json 2>/dev/null; done; ")
-
-# UNITS and PM2_HOMES: the systemd units and PM2 homes of declared.py, which `logs` reads too.
-DISCOVERY = Script(PROCESSES + UNITS + RUNTIMES + PM2_HOMES + "true")
+# RUNTIMES and UNITS: the Node.js installations and the systemd units of declared.py, which DISCOVERY reads too.
 RUNTIME = Script(RUNTIMES + "true")
 NODE_UNITS = Script(UNITS + "true")
 
@@ -89,31 +51,6 @@ PM2_STATUS = Script(
     "echo 'not asked: no PM2 daemon of the login user answers there'; continue; fi; "
     "b=$(readlink \"/proc/$p/exe\"); PATH=\"${{b%/*}}:$PATH\" PM2_HOME=\"$h\" NODE_OPTIONS= pm2 jlist 2>&1; "
     "done; true")
-
-
-@dataclass
-class NodeHost:
-    found: Discovery
-    configuration: webconfig.Configuration | None
-    files: dict[Wanted, File]
-
-
-def inspect(ctx: Context, host: str) -> NodeHost:
-    """Everything node_apps joins. A failed discovery raises Failed; without the web configuration, no site is
-    joined."""
-    found = nodeconfig.parse_discovery(ctx.ssh.read(host, DISCOVERY.render()))
-    configuration = web_configuration_if_readable(ctx, host)
-    roots = nodeconfig.app_roots(found, configuration)
-    declared: dict[policy.DeclaredKind, set[str]] = {
-        "app": set(roots), "pm2": set(found.pm2_homes),
-        "docroot": configuration.docroots() if configuration else set()}
-    files = fetch(ctx, host, nodeconfig.wanted_files(found, configuration, roots), declared)
-    nodeconfig.read_dumps(found, files)
-    later = [root for root in nodeconfig.later_roots(found, configuration, files) if root not in declared["app"]]
-    if later:
-        declared["app"] |= set(later)
-        files.update(fetch(ctx, host, nodeconfig.wanted_app_files(later), declared))
-    return NodeHost(found, configuration, files)
 
 
 # -- tools ----------------------------------------------------------------------------------------------------------

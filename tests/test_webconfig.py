@@ -218,7 +218,7 @@ def test_a_clipped_output_is_said_incomplete(site_configuration):
 
 
 def test_declared_logs_name_what_writes_each_one(site_configuration):
-    logs = webconfig.declared_logs(webconfig.parse(site_configuration))
+    logs = [log for log in webconfig.declared_logs(webconfig.parse(site_configuration)) if not log.presumed]
     assert [(log.path, log.kind, log.owner, log.source) for log in logs] == [
         ("/var/log/nginx/acme.access.log", "access", "access log of nginx site acme.example www.acme.example",
          "/etc/nginx/sites-enabled/acme:7"),
@@ -230,10 +230,32 @@ def test_declared_logs_name_what_writes_each_one(site_configuration):
     ]
 
 
+def test_declared_logs_presume_the_logs_an_application_writes_next_to_a_docroot(site_configuration):
+    """WordPress's debug.log in the docroot, Laravel's and Symfony's logs in the parent of a `public` docroot: after
+    the logs a line declares, each with the sites of its docroot."""
+    logs = webconfig.declared_logs(webconfig.parse(site_configuration))
+    presumed = [log for log in logs if log.presumed]
+    assert logs[-len(presumed):] == presumed and not any(log.presumed for log in logs[:-len(presumed)])
+    owner = "nginx site acme.example www.acme.example"
+    assert [(log.path, log.kind, log.owner, log.note) for log in presumed if log.path.startswith("/var/www/acme/")] == [
+        ("/var/www/acme/current/public/wp-content/debug.log", "errors", f"WordPress debug.log of {owner}",
+         webconfig.INSIDE_DOCROOT),
+        ("/var/www/acme/current/public/app/debug.log", "errors", f"WordPress debug.log (Bedrock layout) of {owner}",
+         webconfig.INSIDE_DOCROOT),
+        ("/var/www/acme/current/public/wp/wp-content/debug.log", "errors",
+         f"WordPress debug.log (WordPress in wp/) of {owner}", webconfig.INSIDE_DOCROOT),
+        ("/var/www/acme/current/storage/logs/*.log", "errors", f"Laravel log of {owner}", ""),
+        ("/var/www/acme/current/var/log/*.log", "errors", f"Symfony log of {owner}", ""),
+    ]
+    legacy = [log for log in presumed if log.path.startswith("/var/www/legacy/")]
+    assert [log.path for log in legacy][-2:] == ["/var/www/legacy/storage/logs/*.log", "/var/www/legacy/var/log/*.log"]
+    assert all(log.note == webconfig.INSIDE_DOCROOT for log in legacy)   # not public: the project is the docroot
+
+
 def test_declared_logs_of_apache_read_its_log_dir_and_server_root(apache_configuration):
     text = apache_configuration.replace(
         "@@ php\n", "/etc/apache2/apache2.conf:5:ErrorLog ${APACHE_LOG_DIR}/error.log\n@@ php\n")
-    logs = webconfig.declared_logs(webconfig.parse(text))
+    logs = [log for log in webconfig.declared_logs(webconfig.parse(text)) if not log.presumed]
     assert [(log.path, log.kind, log.owner) for log in logs] == [
         ("/var/log/apache2/shop-access.log", "access", "access log of apache site shop.acme.example www.shop.acme.example"),
         ("/var/log/apache2/shop-error.log", "errors", "error log of apache site shop.acme.example www.shop.acme.example"),

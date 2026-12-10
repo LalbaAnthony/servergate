@@ -36,3 +36,11 @@ def test_header_and_grep_line():
     assert confparse.HEADER.match("[www]").group(1) == "www"
     assert confparse.HEADER.match("[www] ; comment") is None
     assert confparse.GREP_LINE.match("7:PassengerEnabled on").groups() == ("7", "PassengerEnabled on")
+
+
+def test_a_sealed_line_loses_its_seal_and_a_masked_one_says_so():
+    assert confparse.unseal("@@m dir /var/www/acme|") == ("@@m dir /var/www/acme", True)
+    assert confparse.unseal("a|b||") == ("a|b|", True)
+    assert confparse.unseal('"node_modules/jsonwebtoken": [REDACTED]') == (
+        '"node_modules/jsonwebtoken": [REDACTED]', False)
+    assert confparse.unseal("") == ("", False)

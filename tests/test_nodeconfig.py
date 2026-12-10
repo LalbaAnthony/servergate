@@ -202,6 +202,14 @@ def test_each_process_belongs_to_one_application():
     assert 900 not in owners and 1201 not in owners
 
 
+def test_a_pm2_app_writes_its_own_logs():
+    """The PM2 daemon opens the out and error logs as the app's user: permissions checks them for it."""
+    _, _, apps = joined()
+    web = next(app for app in apps if app.title.startswith("PM2 app acme-web"))
+    assert web.writes == ["/home/deploy/.pm2/logs/acme-web-out.log", "/home/deploy/.pm2/logs/acme-web-error.log"]
+    assert all(not app.writes for app in apps if app.kind != "pm2")
+
+
 def test_a_terminal_shell_starts_a_new_application_and_a_command_line_shell_does_not():
     found = nodeconfig.parse_discovery(
         "@@ processes\n"

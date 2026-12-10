@@ -24,8 +24,9 @@ from servergate.tools.reading import MAX_SINCE_MINUTES, SCAN_LINES, bounded, sca
 from servergate.tools.registry import Context, tool
 
 # The server's clock; the regular files of each root, three levels deep, and the directories and files the login
-# user cannot read; then, for each declared log, the files of its resolved directory whose name starts with its own.
-# Roots and declared paths are one value each, a path per line.
+# user cannot read; then, for each declared log, the files of its resolved directory whose name starts with its own,
+# or every file whose name holds `.log` for a log presumed as `*.log` (policy.DOCROOT_LOGS). Roots and declared paths
+# are one value each, a path per line.
 LOG_FILES = Script(
     "date '+%s %z'; "
     "printf '%s\\n' {roots} | while IFS= read -r d; do "
@@ -40,8 +41,9 @@ LOG_FILES = Script(
     "[ -n \"$p\" ] || continue; "
     "if r=$(readlink -f -- \"${{p%/*}}/\") && [ -d \"$r\" ]; then "
     "echo \"@@ declared $r|$p\"; n=${{p##*/}}; "
-    "stat -c '%Y|%s|%F|%n' -- \"$r/$n\"* \"$r/${{n%.log}}__\"* 2>/dev/null; "
-    "for f in \"$r/$n\"* \"$r/${{n%.log}}__\"*; do if [ -f \"$f\" ] && [ ! -r \"$f\" ]; then "
+    "case \"$n\" in '*.log') set -- \"$r\"/*.log*;; *) set -- \"$r/$n\"* \"$r/${{n%.log}}__\"*;; esac; "
+    "stat -c '%Y|%s|%F|%n' -- \"$@\" 2>/dev/null; "
+    "for f in \"$@\"; do if [ -f \"$f\" ] && [ ! -r \"$f\" ]; then "
     "echo \"@@ unreadable $f\"; fi; done; "
     "else echo \"@@ absent $p\"; fi; "
     "done; true")
@@ -74,11 +76,13 @@ class Listing:
 @tool
 def logs(ctx: Context, host: str) -> str:
     """Every log file of the host: those the nginx, Apache, PHP-FPM and PHP configuration declares (site access and
-    error logs, pool slow logs and PHP error_log, PHP-FPM's own log, Passenger's log) and those the Node.js
-    applications declare (output files of systemd units, PM2 out and error logs), each with what writes it, then the
-    other files under /var/log and the extra roots, most recently written first. Size, last write and rotations for
-    each; then the Node.js services that log to the systemd journal. A declared log outside /var/log is readable
-    too. Read one with read_config_or_log, summarize it with log_summary, read the journal with journal."""
+    error logs, pool slow logs and PHP error_log, PHP-FPM's own log, Passenger's log), those an application writes
+    next to a docroot (WordPress wp-content/debug.log, Laravel storage/logs, Symfony var/log: the PHP errors behind a
+    white screen) and those the Node.js applications declare (output files of systemd units, PM2 out and error logs),
+    each with what writes it, then the other files under /var/log and the extra roots, most recently written first.
+    Size, last write and rotations for each; then the Node.js services that log to the systemd journal. A declared log
+    outside /var/log is readable too. Read one with read_config_or_log, summarize it with log_summary, read the journal
+    with journal."""
     configuration = web_configuration(ctx, host)
     sources = node_log_sources(ctx, host)
     declared = webconfig.declared_logs(configuration) + sources.logs
@@ -212,6 +216,8 @@ def describe(config: Config, listing: Listing, declared: list[logsource.Declared
         members = listing.declared.get(path, [])
         shown.update(members)
         groups = group(members, listing.files)
+        if (not groups or path in listing.absent) and all(log.presumed for log in owners):
+            continue   # where an application would write next to a docroot, and has not
         if not groups or path in listing.absent:
             out.append(f"{path}  no such file on the host")
         for base, files in groups.items():

@@ -1,22 +1,28 @@
 """Every remote script of the package: the write tripwire, `node` and `pm2` confined to `-v` and `jlist`, every
 script parsed by `sh -n`, and the scripts run under a real local `sh`."""
+import hashlib
 import importlib
+import json
 import os
 import pkgutil
 import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 import servergate
-from servergate import nodeconfig
+from servergate import manifest, nodeconfig, packages, permissions, wpfiles
+from servergate.output import redact, redact_documents
 from servergate.script import Script
 from servergate.ssh import RESOLVE_ALL
 from servergate.tools import declared
 from servergate.tools.active_lines import active_lines
 from servergate.tools.declared import LOG_SOURCES, READ_FILES
+from servergate.tools.deployed import (DEPENDENCY_LINES, MANIFEST, STAT_PATHS, UPLOADS_MATCHES, UPLOADS_WALK,
+                                       WP_HEADERS, WP_MATCHES)
 from servergate.tools.files import GZIP, READ_RANGE
 from servergate.tools.hosts import OVERVIEW
 from servergate.tools.logs import LOG_FILES
@@ -58,10 +64,14 @@ def test_every_script_is_collected():
                      "servergate.tools.files.GZIP['tail']", "servergate.tools.files.GZIP['search']",
                      "servergate.tools.files.GZIP['context']", "servergate.tools.files.GZIP['range']",
                      "servergate.tools.reading.SCAN_GZIP", "servergate.tools.logs.LOG_FILES",
-                     "servergate.ssh.RESOLVE_ALL", "servergate.tools.node.DISCOVERY", "servergate.tools.node.RUNTIME",
+                     "servergate.ssh.RESOLVE_ALL", "servergate.tools.declared.DISCOVERY", "servergate.tools.node.RUNTIME",
                      "servergate.tools.node.NODE_UNITS", "servergate.tools.declared.LOG_SOURCES",
                      "servergate.tools.declared.READ_FILES", "servergate.tools.node.PM2_STATUS",
-                     "servergate.tools.node.JOURNAL[('system', True)]", "servergate.tools.node.JOURNAL[('user', False)]"):
+                     "servergate.tools.node.JOURNAL[('system', True)]", "servergate.tools.node.JOURNAL[('user', False)]",
+                     "servergate.tools.deployed.WP_MATCHES", "servergate.tools.deployed.WP_HEADERS",
+                     "servergate.tools.deployed.UPLOADS_MATCHES", "servergate.tools.deployed.UPLOADS_WALK",
+                     "servergate.tools.deployed.DEPENDENCY_LINES", "servergate.tools.deployed.STAT_PATHS",
+                     "servergate.tools.deployed.MANIFEST"):
         assert expected in names, expected
 
 
@@ -226,3 +236,155 @@ def test_pm2_status_script_asks_no_pm2_without_a_daemon_of_the_login_user(tmp_pa
                                            "not asked: no PM2 daemon runs from this home (no pid file)\n")
     (tmp_path / ".pm2" / "pm2.pid").write_text("999999999")
     assert run_sh_in(script, tmp_path).endswith("not asked: no PM2 daemon of the login user answers there\n")
+
+
+# -- the deployed code (tools/deployed.py) ---------------------------------------------------------------------------
+
+@posix_sh
+def test_wordpress_scripts_find_and_read_only_the_header_lines(tmp_path):
+    real = tmp_path / "releases" / "42"
+    (real / "wp-includes").mkdir(parents=True)
+    (real / "wp-includes" / "version.php").write_text("<?php\n$wp_db_version = 1;\n$wp_version = '6.7.1';\n")
+    plugins = real / "wp-content" / "plugins"
+    (plugins / "akismet").mkdir(parents=True)
+    (plugins / "akismet" / "akismet.php").write_text("<?php\n/**\n * Plugin Name: Akismet\n * Version: 5.3\n"
+                                                     " * Description: DB_PASSWORD=x\n */\n$secret = 1;\n")
+    (plugins / "hello.php").write_text("<?php\n/* Plugin Name: Hello Dolly */\n")
+    (real / "wp-content" / "themes" / "acme").mkdir(parents=True)
+    (real / "wp-content" / "themes" / "acme" / "style.css").write_text("/*\nTheme Name: Acme\nVersion: 3.1\n*/\n")
+    current = tmp_path / "current"
+    current.symlink_to(real)
+    out = run_sh(WP_MATCHES.render(directories=f"{current}\n{tmp_path}/absent", marker="@@m").text)
+    found = declared.parse_expansions(out, "@@m", [str(current), f"{tmp_path}/absent"])
+    resolved = os.path.realpath(real)
+    assert list(found) == [str(current)] and found[str(current)].real == resolved
+    assert found[str(current)].found == {
+        "wp-includes/version.php": f"{resolved}/wp-includes/version.php",
+        "wp-content/plugins/hello.php": f"{resolved}/wp-content/plugins/hello.php",
+        "wp-content/plugins/akismet/akismet.php": f"{resolved}/wp-content/plugins/akismet/akismet.php",
+        "wp-content/themes/acme/style.css": f"{resolved}/wp-content/themes/acme/style.css"}
+    paths = list(found[str(current)].found.values())
+    read = run_sh(WP_HEADERS.render(paths="\n".join(paths), marker="@@m").text)
+    bodies = {header.split(" ", 1)[1]: body for header, body in declared.documents(read, "@@m")}
+    assert wpfiles.wp_version(bodies[paths[0]]) == "6.7.1" and "wp_db_version" not in read
+    assert wpfiles.header(bodies[paths[1]]) == {"plugin name": "Hello Dolly"}
+    assert wpfiles.header(bodies[paths[2]]) == {"plugin name": "Akismet", "version": "5.3"}
+    assert wpfiles.header(bodies[paths[3]]) == {"theme name": "Acme", "version": "3.1"}
+    assert "DB_PASSWORD" not in read and "$secret" not in read
+
+
+@posix_sh
+def test_the_uploads_walk_lists_php_files_without_following_links(tmp_path):
+    uploads = tmp_path / "uploads"
+    (uploads / "2026" / "12").mkdir(parents=True)
+    (uploads / "2026" / "12" / "photo.jpg").write_bytes(b"x")
+    (uploads / "2026" / "12" / "x.PHP").write_text("<?php")
+    (uploads / ".hidden").mkdir()
+    (uploads / ".hidden" / "shell.phtml").write_text("<?php")
+    (uploads / "link.php").symlink_to("/etc/passwd")
+    (uploads / "elsewhere").symlink_to(tmp_path)
+    deep = uploads.joinpath(*["d"] * 13)
+    deep.mkdir(parents=True)
+    (deep / "deep.php").write_text("x")
+    docroot = tmp_path / "docroot"
+    (docroot / "app").mkdir(parents=True)
+    (docroot / "app" / "uploads").symlink_to(uploads)
+    found = run_sh(UPLOADS_MATCHES.render(directories=str(docroot), marker="@@m").text)
+    assert declared.parse_expansions(found, "@@m", [str(docroot)])[str(docroot)].found == {
+        "app/uploads": os.path.realpath(uploads)}
+    out = run_sh(UPLOADS_WALK.render(directories=f"{uploads}\n{tmp_path}/absent", marker="@@m").text)
+    walks = wpfiles.parse_walks(out, "@@m")
+    assert walks.clock is not None and not walks.stopped
+    walk = walks.walks[str(uploads)]
+    assert sorted((Path(path).name, link) for path, _, _, _, link in walk.php) == [
+        ("link.php", True), ("shell.phtml", False), ("x.PHP", False)]
+    assert walk.deep == [str(uploads.joinpath(*["d"] * 12))] and walk.entries and walk.entries > 15
+    assert walks.walks[f"{tmp_path}/absent"].closed and "photo" not in out
+
+
+@posix_sh
+def test_the_dependency_lines_are_enough_to_read_each_lockfile(tmp_path):
+    app = tmp_path / "app"
+    (app / "vendor" / "composer").mkdir(parents=True)
+    lock = {"_readme": ["This file locks the dependencies"], "content-hash": "x",
+            "packages": [{"name": "laravel/framework", "version": "v11.9.2", "authors": [{"name": "Taylor"}],
+                          "require": {"php": "^8.2"}},
+                         {"name": "laravel/passport", "version": "v12.2.0"}],
+            "packages-dev": [{"name": "fakerphp/faker", "version": "v1.23.1"}], "platform": {"php": "^8.2"}}
+    (app / "composer.lock").write_text(json.dumps(lock, indent=4))
+    installed = {"packages": lock["packages"] + lock["packages-dev"], "dev": True,
+                 "dev-package-names": ["fakerphp/faker"]}
+    (app / "vendor" / "composer" / "installed.json").write_text(json.dumps(installed, indent=4))
+    npm = {"name": "acme", "lockfileVersion": 3, "packages": {
+        "": {"name": "acme", "version": "1.0.0", "dependencies": {"express": "^4.18.2"}},
+        "node_modules/express": {"version": "4.18.2", "resolved": "https://registry.npmjs.org/e.tgz"},
+        "node_modules/jsonwebtoken": {"version": "9.0.2"}, "node_modules/@babel/core": {"version": "7.24.0"},
+        "node_modules/express/node_modules/debug": {"version": "2.6.9"}}}
+    (app / "package-lock.json").write_text(json.dumps(npm, indent=2))
+    (app / "yarn.lock").write_text('# yarn lockfile v1\n\n\nexpress@^4.17.1, express@^4.18.0:\n  version "4.18.2"\n'
+                                   '  resolved "https://registry.yarnpkg.com/e.tgz"\n  dependencies:\n'
+                                   '    debug "2.6.9"\n\njsonwebtoken@^9.0.0:\n  version "9.0.2"\n')
+    (app / "pnpm-lock.yaml").write_text("lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    dependencies:\n"
+                                        "      jsonwebtoken:\n        specifier: ^9.0.0\n        version: 9.0.2\n\n"
+                                        "packages:\n\n  jsonwebtoken@9.0.2:\n    resolution: {integrity: sha512-x}\n")
+    names = ["composer.lock", "vendor/composer/installed.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"]
+    out = run_sh(DEPENDENCY_LINES.render(paths="\n".join(f"{app}/{name}" for name in names), marker="@@m").text)
+    bodies = {header.split(" ", 1)[1]: body for header, body in declared.documents(redact_documents(out, "@@m"), "@@m")}
+    assert packages.parse_composer(bodies[f"{app}/composer.lock"]).sections == {
+        "packages": {"laravel/framework": "v11.9.2", "laravel/passport": "v12.2.0"},
+        "packages-dev": {"fakerphp/faker": "v1.23.1"}}
+    composer = packages.parse_composer(bodies[f"{app}/vendor/composer/installed.json"])
+    assert composer.dev is True and composer.dev_names == ["fakerphp/faker"] and len(composer.all()) == 3
+    assert packages.parse_npm(bodies[f"{app}/package-lock.json"]).versions == {
+        "express": "4.18.2", "jsonwebtoken": "9.0.2", "@babel/core": "7.24.0"}
+    yarn = packages.parse_yarn(bodies[f"{app}/yarn.lock"])
+    assert yarn.find("express", "^4.18.0") == "4.18.2" and yarn.find("jsonwebtoken", "^9.0.0") == "9.0.2"
+    assert packages.parse_pnpm(bodies[f"{app}/pnpm-lock.yaml"]).versions == {"jsonwebtoken": "9.0.2"}
+    assert "Taylor" not in out and "integrity" not in out and "This file locks" not in out
+
+
+@posix_sh
+def test_the_stat_of_each_component_and_the_groups_of_each_user(tmp_path):
+    import pwd   # POSIX only, like this test
+    user = pwd.getpwuid(os.getuid()).pw_name
+    site = tmp_path / "site"
+    (site / "public").mkdir(parents=True)
+    (tmp_path / "current").symlink_to(site)
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    asked = [f"{tmp_path}/current/public", f"{tmp_path}/current/public/missing/x.log", f"{closed}/inside"]
+    closed.chmod(0o000)
+    try:
+        out = run_sh(STAT_PATHS.render(paths="\n".join(asked), users=f"{user}\nno-such-user-x", marker="@@m").text)
+    finally:
+        closed.chmod(0o700)
+    chains, groups = permissions.parse_stat(out, "@@m")
+    public = chains[asked[0]]
+    assert public.present and public.real == os.path.realpath(site / "public")
+    assert [entry.path for entry in public.entries["existing"][:2]] == [asked[0], f"{tmp_path}/current"]
+    assert public.entries["existing"][1].kind == "symbolic link" and public.entries["real"][-1].path == "/"
+    assert all(entry.mode is not None for entry in public.entries["real"])
+    missing = chains[asked[1]]
+    assert missing.existing == asked[0] and not missing.present
+    assert groups[user] and groups["no-such-user-x"] is None
+    assert chains[asked[2]].hidden is (os.geteuid() != 0)
+
+
+@posix_sh
+def test_the_manifest_digests_what_drift_compares_and_skips_the_rest(tmp_path):
+    app = tmp_path / "app"
+    for path, data in {"index.php": b"<?php\n", "src/App.php": b"class App {}\n", "a b.txt": b"x\n",
+                       ".htaccess": b"Options -Indexes\n", "storage/app/x.txt": b"y\n", ".env": b"SECRET=1\n",
+                       "WP-CONFIG.php": b"<?php\n", "config/site.KEY": b"k\n", "vendor/autoload.php": b"v\n",
+                       "storage/logs/laravel.log": b"l\n", "node_modules/a/index.js": b"n\n",
+                       "web/app/uploads/a.jpg": b"u\n"}.items():
+        (app / path).parent.mkdir(parents=True, exist_ok=True)
+        (app / path).write_bytes(data)
+    (app / "lib").symlink_to("/etc")
+    out = run_sh(MANIFEST.render(directory=str(app), marker="@@m").text)
+    host = manifest.parse_host(redact(out), "@@m", str(app))
+    assert sorted(host.files) == [".htaccess", "a b.txt", "index.php", "src/App.php", "storage/app/x.txt"]
+    assert host.files["index.php"] == (6, hashlib.sha256(b"<?php\n").hexdigest())
+    assert host.links == ["lib"] and not host.unreadable and not host.masked and not host.stopped
+    assert "SECRET" not in out and "WP-CONFIG" not in out and "site.KEY" not in out
+    assert manifest.local_side(app).files == host.files

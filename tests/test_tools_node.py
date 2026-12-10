@@ -59,8 +59,8 @@ def test_node_apps_reads_no_file_that_leads_out_of_its_directory(tools, node_hos
     reads = [call for call in node_host.calls if "head -c" in call]
     assert reads and not any("/etc/acme" in call or "/root/.pm2" in call for call in reads)
     assert ("  file: package.json: not read: REFUSED: 'package.json' of '/srv/acme-api' resolves to "
-            "'/etc/acme/package.json': only package.json, .nvmrc, .node-version directly inside the application "
-            "root are read\n") in out
+            "'/etc/acme/package.json': only package.json, .nvmrc, .node-version and the lockfiles of npm, yarn and "
+            "pnpm at their place under the application root are read\n") in out
     assert "  note: REFUSED: 'dump.pm2' of '/home/deploy/.pm2' resolves to '/root/.pm2/dump.pm2'" in out
     assert "/home/acme/nodeapp/package.json: not valid JSON (or longer than the read limit)" in out
 

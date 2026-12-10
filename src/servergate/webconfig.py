@@ -7,19 +7,21 @@ decides a refusal. The text is the `file:line:content` output of `tools.active_l
 The model is small on purpose, and the replies say what it leaves out: include files are listed, not followed;
 regex server names, variables and `[PATH=]` / `[HOST=]` ini sections are not evaluated.
 
-`declared_logs` lists every log file these lines name, for the `logs` tool and for the rule that lets a declared log
-outside the readable roots be read (policy.is_declared_log).
+`declared_logs` lists every log file these lines name, and those an application writes next to a docroot they
+declare (policy.DOCROOT_LOGS), for the `logs` tool and for the rule that lets a declared log outside the readable
+roots be read (policy.is_declared_log).
 """
 from __future__ import annotations
 
 import dataclasses
 import fnmatch
 import itertools
+import posixpath
 import re
 from dataclasses import dataclass, field
 from typing import Iterable, Iterator
 
-from servergate import passenger
+from servergate import passenger, policy
 from servergate.confparse import GREP_LINE, HEADER, Line, config_lines, file_of, sections
 from servergate.logsource import DeclaredLog, declared_log
 from servergate.output import TRUNCATED_PREFIX
@@ -169,6 +171,9 @@ class Configuration:
     missing: list[str]           # sections whose files were not found or not readable
     web_server_read: bool        # some nginx or Apache line was read
     complete: bool               # False when the output was clipped
+    apache_user: str | None = None    # Apache's User and Group: who runs the PHP of its PHP module
+    apache_group: str | None = None
+    apache_note: str = ""        # what was assumed to read them
 
     def find(self, name: str) -> list[Site]:
         """The sites answering to `name`: exact names first, else wildcard names (*.example.com, .example.com)."""
@@ -181,6 +186,20 @@ class Configuration:
     def docroots(self) -> set[str]:
         """Every docroot the configuration declares, as written."""
         return {site.docroot for site in self.sites if site.docroot}
+
+    def local_docroots(self) -> dict[str, list[Site]]:
+        """The docroots that name a directory of this host (absolute, without a variable or a line break), each with
+        the sites that declare it, in the order of the configuration."""
+        found: dict[str, list[Site]] = {}
+        for site in self.sites:
+            if usable_docroot(site.docroot):
+                found.setdefault(site.docroot, []).append(site)
+        return found
+
+
+def usable_docroot(docroot: str | None) -> bool:
+    """A docroot as written names a directory of this host: absolute, without a variable or a line break."""
+    return bool(docroot) and docroot.startswith("/") and "$" not in docroot and "\n" not in docroot
 
 
 def wildcard_match(pattern: str, name: str) -> bool:
@@ -207,10 +226,12 @@ def parse(text: str) -> Configuration:
     link(sites, pools)
     missing = [f"{name}: {raw[len(NOT_FOUND):]}" for name, raws in by_name.items() for raw in raws
                if raw.startswith(NOT_FOUND)]
+    apache_user, apache_group, apache_note = apache_run_as(apache)
     return Configuration(sites=sites, pools=pools, ini=ini, scoped=scoped, apache_php=apache_php, fpm_logs=fpm_logs,
                          server_logs=nginx_server_logs(statements) + apache_logs,
                          missing=missing, web_server_read=bool(nginx or apache),
-                         complete=not any(raw.startswith(TRUNCATED_PREFIX) for raw in text.splitlines()))
+                         complete=not any(raw.startswith(TRUNCATED_PREFIX) for raw in text.splitlines()),
+                         apache_user=apache_user, apache_group=apache_group, apache_note=apache_note)
 
 
 def add(values: list[str], value: str) -> None:
@@ -561,6 +582,27 @@ def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site],
     return sites, global_php, global_logs
 
 
+# Debian's /etc/apache2/envvars, which apache2.conf names in its User and Group lines.
+APACHE_RUN = {"${APACHE_RUN_USER}": "www-data", "${APACHE_RUN_GROUP}": "www-data"}
+
+
+def apache_run_as(lines: list[Line]) -> tuple[str | None, str | None, str]:
+    """Apache's User and Group (server configuration only: the last line of each wins), and what was assumed to read
+    them. A value written with another variable is not read."""
+    found: dict[str, str | None] = {}
+    notes: list[str] = []
+    for line in lines:
+        words = apache_words(line.text.strip())
+        if len(words) < 2 or words[0].lower() not in ("user", "group"):
+            continue
+        value = words[1]
+        if value in APACHE_RUN:
+            notes.append(f"{value} read as {APACHE_RUN[value]}, its value in Debian's /etc/apache2/envvars")
+            value = APACHE_RUN[value]
+        found[words[0].lower()] = None if "$" in value else value
+    return found.get("user"), found.get("group"), "; ".join(dict.fromkeys(notes))
+
+
 # -- PHP-FPM and ini files -----------------------------------------------------------------------------------------
 
 FPM_FILE = re.compile(r"^/etc/php/[^/]+/fpm/(?:php-fpm\.conf$|pool\.d/)|^/etc/php-fpm\.(?:conf$|d/)")
@@ -712,6 +754,24 @@ def declared_logs(configuration: Configuration) -> list[DeclaredLog]:
              for path, source in configuration.fpm_logs]
     logs += [declared_log(setting.value, setting.file, setting.source, "errors", f"PHP error_log of {setting.file}")
              for setting in configuration.ini if setting.name == "error_log"]
+    return logs + docroot_logs(configuration)
+
+
+INSIDE_DOCROOT = "inside the docroot: anyone can download it over HTTP unless the web server denies it"
+
+
+def docroot_logs(configuration: Configuration) -> list[DeclaredLog]:
+    """The log files an application writes next to each docroot (policy.DOCROOT_LOGS): WordPress's debug.log,
+    Laravel's storage/logs, Symfony's var/log. Presumed, not declared by a line: `logs` lists only those that exist.
+    A custom path, such as a WP_DEBUG_LOG set in wp-config.php, is not found."""
+    logs: list[DeclaredLog] = []
+    for docroot, sites in configuration.local_docroots().items():
+        owners = ", ".join(site.label for site in sites)
+        inside = posixpath.normpath(docroot).rstrip("/") + "/"
+        for path, label in policy.docroot_logs(docroot):
+            note = INSIDE_DOCROOT if path.startswith(inside) or inside == "/" else ""
+            logs.append(DeclaredLog(path, path, "errors", f"{label} of {owners}", sites[0].source, note,
+                                    presumed=True))
     return logs
 
 

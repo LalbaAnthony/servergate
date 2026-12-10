@@ -21,7 +21,8 @@ def test_paths_outside_the_roots_are_refused(tools, host, path, site_configurati
     is never read. list_dir does not look."""
     host.scripts[CONFIGURATION.render().text] = (0, site_configuration)
     assert tools.read_config_or_log("acme-prod", path).startswith("REFUSED")
-    assert set(host.commands()) <= {"readlink", "echo"}
+    # printf: ssh.RESOLVE_ALL of the directories where a docroot presumes logs (storage/logs/*.log matches app.log)
+    assert set(host.commands()) <= {"readlink", "echo", "printf"}
     host.calls.clear()
     assert tools.list_dir("acme-prod", path).startswith("REFUSED")
     assert set(host.commands()) == {"readlink"}
@@ -100,6 +101,10 @@ def test_tail_lines_is_bounded(tools, host, asked, sent):
 # -- log files the configuration declares outside the roots --------------------------------------------------------
 
 SHARED = "/var/www/acme/shared/logs"
+# The directories where the docroots of conftest presume a `*.log` (policy.DOCROOT_LOGS: Laravel, Symfony), resolved
+# after the logs the configuration declares.
+PRESUMED = [f"{project}/{logs}" for project in ("/var/www/acme/current", "/var/www/legacy", "/var/www/remote")
+            for logs in ("storage/logs", "var/log")]
 
 
 def declare_outside(host, site_configuration, line="error_log /var/www/acme/shared/logs/acme.error.log;"):
@@ -115,8 +120,9 @@ def test_a_log_declared_outside_the_roots_is_read_with_its_rotations(tools, host
     host.files[f"{SHARED}/{name}"] = "PHP Fatal error: boom\n"
     assert tools.read_config_or_log("acme-prod", f"{SHARED}/{name}") == "PHP Fatal error: boom\n"
     assert host.calls[:2] == [f"readlink -f -- {SHARED}/{name}", CONFIGURATION.render().text]
-    # ssh.RESOLVE_ALL of the directories that declare a log of that name: the site's, and the PHP-FPM pool's
-    assert shlex.split(host.calls[2])[2].split("\n") == [SHARED, "/var/log/php"]
+    # ssh.RESOLVE_ALL of the directories that declare a log of that name: the site's, the PHP-FPM pool's, then the
+    # directories where a docroot presumes a *.log
+    assert shlex.split(host.calls[2])[2].split("\n") == [SHARED, "/var/log/php", *PRESUMED]
     assert host.calls[-1].endswith(f"tail -n 200 -- {SHARED}/{name}") or host.calls[-1].endswith("| tail -n 200")
 
 
@@ -131,7 +137,8 @@ def test_the_directories_of_the_logs_declared_under_a_name_are_resolved_in_one_c
     assert tools.read_config_or_log("acme-prod", "/var/www/legacy/logs/error.log") == "legacy boom\n"
     assert len(host.calls) == 4
     assert host.calls[:2] == ["readlink -f -- /var/www/legacy/logs/error.log", CONFIGURATION.render().text]
-    assert set(shlex.split(host.calls[2])[2].split("\n")) == {"/var/www/acme/shared/logs", "/var/www/legacy/logs"}
+    assert set(shlex.split(host.calls[2])[2].split("\n")) == {"/var/www/acme/shared/logs", "/var/www/legacy/logs",
+                                                              *PRESUMED}
     assert host.calls[3] == "tail -n 200 -- /var/www/legacy/logs/error.log"
 
 

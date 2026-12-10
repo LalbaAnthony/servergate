@@ -4,6 +4,7 @@ import shlex
 import pytest
 from conftest import FAILED_REPLY, FAILURE, NODE_CONFIGURATION, NODE_FILES, SERVER_CLOCK, section
 
+from servergate import policy
 from servergate.tools.declared import CONFIGURATION, LOG_SOURCES
 from servergate.tools.logs import LOG_FILES
 
@@ -15,11 +16,21 @@ DECLARED = ["/var/log/nginx/acme.access.log", "/var/log/nginx/acme.error.log", "
             "/var/log/php8.3-fpm.log"]
 
 
+def presumed(*docroots: str) -> list[str]:
+    """The logs an application writes next to these docroots (policy.DOCROOT_LOGS), which logs looks for too."""
+    return [path for docroot in docroots for path, _ in policy.docroot_logs(docroot)]
+
+
+# The docroots of conftest's site configuration, and every log that logs sends for it.
+PRESUMED = presumed("/var/www/acme/current/public", "/var/www/legacy", "/var/www/remote")
+SENT = sorted({*DECLARED, *PRESUMED})
+
+
 def stat(age: int, size: int, path: str, kind: str = "regular file") -> str:
     return f"{NOW - age}|{size}|{kind}|{path}\n"
 
 
-def answer_listing(host, configuration, listing, roots="/var/log/", declared=DECLARED):
+def answer_listing(host, configuration, listing, roots="/var/log/", declared=SENT):
     host.scripts[CONFIGURATION.render().text] = (0, configuration)
     script = LOG_FILES.render(roots=roots, declared="\n".join(declared)).text
     host.scripts[script] = (0, f"{SERVER_CLOCK}\n{listing}")
@@ -63,7 +74,7 @@ def test_logs_shows_a_declared_log_outside_the_roots_and_only_its_rotations(make
         f"@@ declared /srv/releases/42/logs|{shared}\n" + stat(10, 2048, "/srv/releases/42/logs/acme.error.log")
         + stat(86400, 2048, "/srv/releases/42/logs/acme.error.log.1")
         + stat(10, 99, "/srv/releases/42/logs/acme.error.log.bak")),
-        roots="/var/log/\n/srv/app/log/", declared=sorted({*DECLARED, shared} - {"/var/log/nginx/acme.error.log"}))
+        roots="/var/log/\n/srv/app/log/", declared=sorted({*SENT, shared} - {"/var/log/nginx/acme.error.log"}))
     out = tools.logs("acme-prod")
     assert ("/srv/releases/42/logs/acme.error.log  2.0 KB, written under a minute ago (2026-12-05 09:59); 1 rotation, "
             "2.0 KB, oldest 2026-12-04  [outside the readable roots, declared]\n"
@@ -78,7 +89,7 @@ def test_logs_sends_the_declared_paths_as_one_quoted_value(tools, host, site_con
     host.scripts[CONFIGURATION.render().text] = (0, configuration)
     tools.logs("acme-prod")
     assert host.calls[-1].startswith("date '+%s %z'; printf '%s\\n' /var/log/ | while")
-    assert shlex.quote("\n".join(sorted({*DECLARED[1:], hostile}))) in host.calls[-1]
+    assert shlex.quote("\n".join(sorted({*DECLARED[1:], hostile, *PRESUMED}))) in host.calls[-1]
 
 
 def test_logs_without_a_connection(tools, host):
@@ -151,7 +162,8 @@ def test_logs_lists_the_logs_the_node_applications_declare(tools, host):
     host.files.update(NODE_FILES)
     out_log = "/home/deploy/.pm2/logs/acme-web-out.log"
     declared = sorted([out_log, "/home/deploy/.pm2/logs/acme-web-error.log", "/home/deploy/.pm2/pm2.log",
-                       "/var/log/acme/api.err.log"])
+                       "/var/log/acme/api.err.log",
+                       *presumed("/var/www/vhosts/acme.example/httpdocs", "/home/acme/app/public")])
     script = LOG_FILES.render(roots="/var/log/", declared="\n".join(declared)).text
     host.scripts[script] = (0, f"{SERVER_CLOCK}\n@@ root /var/log/\n"
                                f"@@ declared /home/deploy/.pm2/logs|{out_log}\n" + stat(60, 2048, out_log)

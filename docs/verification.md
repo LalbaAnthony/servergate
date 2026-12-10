@@ -221,6 +221,23 @@ Image `ghcr.io/astral-sh/uv:python3.12-bookworm` (Debian 12, `dash` as `sh`), ui
 
 Not run: any host (no script text changed on the branch).
 
+### Deployed code: `wordpress_inventory`, `uploads_php`, `composer_packages`, `node_lockfiles`, `permissions`, `drift`, logs next to a docroot, branch `feat/deployed-code`, 10 December 2026
+
+Windows 11, uv 0.13.13, CPython 3.14.6; Linux in Docker, image `ghcr.io/astral-sh/uv:python3.12-bookworm` (Debian 12, `dash` as `sh`, uv 0.9.30, CPython 3.12.12), a copy of the working tree, uid 1000.
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv run pytest`, `mcp` 2.3.0 (the lock), Windows                                                      | 788 passed, 13 skipped (the POSIX `sh` tests, skipped on Windows by design)                         |
+| `uv run --with "mcp>=1.30,<2" pytest`, Windows                                                        | 788 passed, 13 skipped                                                                              |
+| `uv sync --locked`, then `uv run --locked pytest`, Linux                                              | 801 passed, none skipped: the thirteen POSIX `sh` tests ran, the five new ones included             |
+| `uvx ruff check --select F,E9 src tests`, `uv lock --check`                                           | No finding; lock up to date                                                                         |
+| `test_every_script_parses_under_sh`, Git Bash `sh`                                                    | 54 scripts parsed, the seven new ones included                                                      |
+| The new scripts under `dash`, on files built by the tests: WordPress files through a symbolic link, an uploads walk with hidden names, links and a directory past the depth bound, the dependency lines of each lockfile format, `stat` chains through a link and into a directory closed to the login user, the drift manifest with excluded directories and secrets files | Each parsed as the tools parse it; the manifest of the host equals the local one |
+
+Found and fixed on the way: a line masked by the redaction (a name holding `password`, `secret`, `token`... before a space) was dropped without a word, so a PHP file named `pass x.php` in uploads, or a plugin directory named `token x`, passed unseen; a masked marker line also made the path before it drop, and a masked `stat` line let `permissions` check a chain without its component. Each is now counted in the reply, or reported as not checked, with a test.
+
+Not run: any host, and so no `servergate doctor --host`; the new scripts have run only under `dash` on files the tests build, never against a real WordPress, Laravel, Symfony, Bedrock or Node.js deployment; BusyBox `stat`, `sha256sum` and `id`; the two new refusal checks of `doctor` (`drift` of `/etc`, `drift` against `../..`).
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.

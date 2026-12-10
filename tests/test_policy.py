@@ -1,11 +1,12 @@
 """The rules of policy.py, without a host: host patterns, readable paths, secrets files, docroots."""
+import fnmatch
 import typing
 
 import pytest
 
 from servergate import policy
 from servergate.config import Config
-from servergate.output import Refused
+from servergate.output import NotFound, Refused
 
 
 def test_defaults_allow_no_host():
@@ -29,7 +30,7 @@ def test_path_readable():
 @pytest.mark.parametrize("path, secret", [
     ("/var/www/acme/.env", True), ("/var/www/acme/.env.local", True), ("/var/www/acme/wp-config.php", True),
     ("/var/www/acme/wp-config-sample.php", True), ("/etc/ssl/private/site.key", True), ("/home/x/.ssh/id_ed25519", True),
-    ("/etc/shadow", True), ("/root/.my.cnf", True),
+    ("/etc/shadow", True), ("/root/.my.cnf", True), ("/srv/acme-api/.npmrc", True), ("/srv/acme-api/.yarnrc.yml", True),
     ("/var/log/nginx/error.log", False), ("/etc/php/8.3/fpm/php.ini", False), ("/var/log/environment.log", False),
     ("/etc/nginx/sites-enabled/keys.conf", False),
 ])
@@ -113,7 +114,7 @@ def test_pm2_logrotate_rotations_are_rotations(name, readable):
     assert not policy.is_rotation("acme-web-out", "acme-web-out__2026-12-05_00-00-00.log")
 
 
-def test_an_application_file_only_directly_inside_a_declared_root():
+def test_an_application_file_only_at_its_place_inside_a_declared_root():
     declared = {"/srv/acme-api"}
     policy.check_declared_file("app", declared, "/srv/acme-api", "/srv/releases/7", "package.json",
                                "/srv/releases/7/package.json")
@@ -123,7 +124,7 @@ def test_an_application_file_only_directly_inside_a_declared_root():
     for name, real in (("package.json", "/etc/shadow"), ("package.json", "/srv/acme-api/sub/package.json"),
                        ("server.js", "/srv/acme-api/server.js"), (".env", "/srv/acme-api/.env"),
                        ("package.json", "/srv/acme-api/.nvmrc")):
-        with pytest.raises(Refused, match="directly inside the application root"):
+        with pytest.raises(Refused, match="at their place under the application root"):
             policy.check_declared_file("app", declared, "/srv/acme-api", "/srv/acme-api", name, real)
 
 
@@ -143,7 +144,7 @@ def test_a_pm2_file_only_directly_inside_a_declared_pm2_home():
     ("app", "/etc", "package.json", "/etc/package.json", "'/etc' is not an application root declared on this host"),
     ("app", "/srv/acme-api", "server.js", "/srv/acme-api/server.js",
      "'server.js' of '/srv/acme-api' resolves to '/srv/acme-api/server.js': only package.json, .nvmrc, .node-version "
-     "directly inside the application root are read"),
+     "and the lockfiles of npm, yarn and pnpm at their place under the application root are read"),
     ("pm2", "/root/.pm2", "dump.pm2", "/root/.pm2/dump.pm2", "'/root/.pm2' is not a PM2 home declared on this host"),
     ("pm2", "/srv/acme-api", "dump.pm2.bak", "/srv/acme-api/dump.pm2.bak",
      "'dump.pm2.bak' of '/srv/acme-api' resolves to '/srv/acme-api/dump.pm2.bak': only dump.pm2 directly inside the "
@@ -189,3 +190,149 @@ def test_a_template_is_refused_with_the_form_of_its_instances():
     with pytest.raises(Refused, match=r"is a template, which logs nothing itself: name one of its instances, "
                                       r"acme-jobs@<instance>\.service"):
         policy.check_journal_unit({"acme-jobs@.service"}, "acme-jobs@.service")
+
+
+# -- the code deployed in a docroot ----------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("name", [
+    ".env", ".ENV.local", "wp-config.php", "WP-Config-sample.php", ".htpasswd", ".my.cnf", ".pgpass", ".netrc",
+    "auth.json", ".npmrc", ".yarnrc", ".yarnrc.yml", "id_rsa", "id_ed25519.pub", "site.pem", "server.KEY",
+    "cert.p12", "cert.pfx", "vault.kdbx", "shadow", "gshadow-",
+    "environment.php", "wp-config", "auth.json.bak", "keys.conf", "shadows", "readme.md", "id_rs",
+])
+def test_the_secret_globs_name_the_secrets_files(name):
+    """The walk of drift skips secrets files on the host with SECRET_GLOBS, case-insensitive: the same names as
+    SECRET_FILE."""
+    by_glob = any(fnmatch.fnmatchcase(name.lower(), glob.lower()) for glob in policy.SECRET_GLOBS)
+    assert by_glob is policy.is_secret_file(f"/srv/app/{name}"), name
+
+
+@pytest.mark.parametrize("docroot, project", [
+    ("/var/www/acme/current/public", "/var/www/acme/current"), ("/var/www/acme/current/public/", "/var/www/acme/current"),
+    ("/var/www/legacy", "/var/www/legacy"), ("/var/www/publicity", "/var/www/publicity"), ("/public", "/"),
+])
+def test_the_project_of_a_docroot_is_the_parent_of_public(docroot, project):
+    assert policy.project_directory(docroot) == project
+
+
+def test_the_logs_an_application_writes_next_to_a_docroot():
+    assert policy.docroot_logs("/var/www/acme/current/public/") == [
+        ("/var/www/acme/current/public/wp-content/debug.log", "WordPress debug.log"),
+        ("/var/www/acme/current/public/app/debug.log", "WordPress debug.log (Bedrock layout)"),
+        ("/var/www/acme/current/public/wp/wp-content/debug.log", "WordPress debug.log (WordPress in wp/)"),
+        ("/var/www/acme/current/storage/logs/*.log", "Laravel log"),
+        ("/var/www/acme/current/var/log/*.log", "Symfony log"),
+    ]
+
+
+@pytest.mark.parametrize("real, readable", [
+    ("/srv/logs/laravel.log", True), ("/srv/logs/laravel-2026-12-05.log", True), ("/srv/logs/laravel.log.1", True),
+    ("/srv/logs/worker.log.2.gz", True), ("/srv/logs/.log", True),
+    ("/srv/logs/laravel.txt", False), ("/srv/logs/sub/laravel.log", False), ("/srv/laravel.log", False),
+    ("/srv/logs/laravel.log.bak", False),
+])
+def test_a_log_presumed_with_a_wildcard_is_any_log_of_its_directory(real, readable):
+    """storage/logs/*.log resolves to /srv/logs: a `*` stands for any part of a name, never for a `/`."""
+    assert policy.is_declared_log("/var/www/acme/storage/logs/*.log", "/srv/logs", real) is readable
+
+
+def test_a_name_pattern_is_literal_but_for_its_wildcard():
+    assert policy.is_rotation("acme.error.log", "acme.error.log") and not policy.is_rotation("acme.error.log", "acmeXerror.log")
+    assert policy.is_rotation("*.log", "x.log") and not policy.is_rotation("*.log", "x.logs")
+
+
+def test_wordpress_files_only_at_their_place_in_a_declared_docroot():
+    declared = {"/var/www/acme/current/public"}
+    real = "/var/www/acme/releases/42/public"
+    for name in ("wp-includes/version.php", "wp/wp-includes/version.php", "wp-content/plugins/hello.php",
+                 "wp-content/plugins/akismet/akismet.php", "app/mu-plugins/loader.php",
+                 "wp/wp-content/themes/acme/style.css", "app/object-cache.php", "wp-content/db.php"):
+        policy.check_declared_file("wordpress", declared, "/var/www/acme/current/public", real, name, f"{real}/{name}")
+    with pytest.raises(Refused, match="not a docroot declared"):
+        policy.check_declared_file("wordpress", declared, "/var/www", "/var/www", "wp-content/db.php",
+                                   "/var/www/wp-content/db.php")
+    for name, resolved in (
+            ("wp-content/plugins/akismet/akismet.php", "/opt/plugins/akismet/akismet.php"),   # leads elsewhere
+            ("wp-content/plugins/a/b/c.php", f"{real}/wp-content/plugins/a/b/c.php"),          # too deep
+            ("wp-content/plugins/../../wp-config.php", f"{real}/wp-config.php"),
+            ("wp-content/plugins/wp-config-backup.php", f"{real}/wp-content/plugins/wp-config-backup.php"),
+            ("wp-content/uploads/shell.php", f"{real}/wp-content/uploads/shell.php"),
+            ("wp-content/themes/acme/functions.php", f"{real}/wp-content/themes/acme/functions.php")):
+        with pytest.raises(Refused, match="only the version.php of WordPress, the headers of its plugins, themes and "
+                                          "drop-ins at their place under the docroot are read"):
+            policy.check_declared_file("wordpress", declared, "/var/www/acme/current/public", real, name, resolved)
+
+
+def test_an_uploads_directory_may_lead_to_the_uploads_a_release_shares():
+    declared = {"/var/www/acme/current/public"}
+    real = "/var/www/acme/releases/42/public"
+    policy.check_declared_file("uploads", declared, "/var/www/acme/current/public", real, "wp-content/uploads",
+                               f"{real}/wp-content/uploads")
+    policy.check_declared_file("uploads", declared, "/var/www/acme/current/public", real, "app/uploads",
+                               "/var/www/acme/shared/uploads")
+    for name, resolved in (("wp-content/uploads", "/etc"), ("wp-content/uploads", "/"),
+                           ("wp-content/plugins", f"{real}/wp-content/plugins"), ("uploads", f"{real}/uploads")):
+        with pytest.raises(Refused, match="the docroot, or a directory named uploads that they lead to"):
+            policy.check_declared_file("uploads", declared, "/var/www/acme/current/public", real, name, resolved)
+
+
+def test_composer_files_only_in_a_declared_directory_and_never_auth_json():
+    declared = {"/var/www/acme/current"}
+    policy.check_declared_file("composer", declared, "/var/www/acme/current", "/srv/42", "composer.lock",
+                               "/srv/42/composer.lock")
+    policy.check_declared_file("composer", declared, "/var/www/acme/current", "/srv/42",
+                               "vendor/composer/installed.json", "/srv/42/vendor/composer/installed.json")
+    for name, resolved in (("auth.json", "/srv/42/auth.json"), ("composer.json", "/srv/42/composer.json"),
+                           ("composer.lock", "/home/deploy/.composer/auth.json")):
+        with pytest.raises(Refused, match="only composer.lock, vendor/composer/installed.json at their place under "
+                                          "that directory are read"):
+            policy.check_declared_file("composer", declared, "/var/www/acme/current", "/srv/42", name, resolved)
+
+
+def test_node_lockfiles_at_their_place_in_an_application_root():
+    for name in policy.NODE_LOCKFILES:
+        policy.check_declared_file("app", {"/srv/acme-api"}, "/srv/acme-api", "/srv/acme-api", name,
+                                   f"/srv/acme-api/{name}")
+    for name in (".npmrc", ".yarnrc.yml", "node_modules/express/package.json", "node_modules/.package-lock.json.bak"):
+        with pytest.raises(Refused, match="at their place under the application root"):
+            policy.check_declared_file("app", {"/srv/acme-api"}, "/srv/acme-api", "/srv/acme-api", name,
+                                       f"/srv/acme-api/{name}")
+
+
+# -- the directories drift compares ----------------------------------------------------------------------------------
+
+def test_drift_compares_a_declared_root_only():
+    declared = {"/var/www/acme/current/public", "/var/www/acme/current", "/srv/acme-api"}
+    for root in ("/var/www/acme/current/public", "/var/www/acme/current/public/", "/var/www/acme/current",
+                 "/srv/acme-api", "/srv/acme-api/./"):
+        policy.check_drift_root(declared, root)
+    for root in ("/", "/etc", "/var/www", "/var/www/acme/current/public/wp-content", "/srv/acme-api/../..",
+                 "srv/acme-api", "", "-rf"):
+        with pytest.raises(Refused, match="is not a docroot, the project directory of a public docroot or an "
+                                          "application root declared on this host"):
+            policy.check_drift_root(declared, root)
+    policy.check_drift_real("/srv/acme-api", "/srv/releases/7")
+    with pytest.raises(Refused, match="resolves to /: the whole file system is never walked"):
+        policy.check_drift_real("/srv/acme-api", "/")
+
+
+def test_drift_reads_a_directory_of_the_repository_only(tmp_path):
+    repository = tmp_path / "repo"
+    (repository / "web" / "app").mkdir(parents=True)
+    (repository / "README.md").write_text("x")
+    with pytest.raises(Refused, match="does not run in a repository: no .mcp.json"):
+        policy.check_repository_path(repository, ".")
+    (repository / ".mcp.json").write_text("{}")
+    assert policy.check_repository_path(repository, ".") == repository.resolve()
+    assert policy.check_repository_path(repository, "web/app") == (repository / "web" / "app").resolve()
+    assert policy.check_repository_path(repository, "web/../web/app/") == (repository / "web" / "app").resolve()
+    for path in ("/etc", "\\Windows", "C:\\Windows", "C:Windows", "//server/share", ""):
+        with pytest.raises(Refused, match="must be a directory relative to the repository"):
+            policy.check_repository_path(repository, path)
+    for path in ("..", "../repo2", "web/../../.."):
+        with pytest.raises(Refused, match="leads out of the repository"):
+            policy.check_repository_path(repository, path)
+    with pytest.raises(NotFound, match="is not a directory of the repository"):
+        policy.check_repository_path(repository, "README.md")
+    with pytest.raises(NotFound):
+        policy.check_repository_path(repository, "absent")

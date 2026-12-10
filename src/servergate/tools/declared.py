@@ -1,17 +1,21 @@
 """What the host declares, read by more than one tool: the web server and PHP configuration, the systemd units and PM2
-homes of the Node.js applications, the files they name, and the log files that let the file tools read outside the
-readable roots.
+homes of the Node.js applications and the processes that join them, the files they name, and the log files that let
+the file tools read outside the readable roots.
 
 A module without tools: the tool modules import it and tools/reading.py, never one another (tests/test_structure.py).
 
 Declared files are read in two steps, both in one connection whatever their number: every directory and file is
-resolved on the host (SSH.resolve_all), policy.py checks each resolved file against the directory the host declares,
-then only the accepted files are read. A unit file, a PM2 dump or a package.json is never a path the agent names.
+resolved on the host (SSH.resolve_all, or a `matching` script when a pattern of policy.py names them), policy.py
+checks each resolved file against the directory the host declares, then only the accepted files are read. A unit
+file, a PM2 dump, a package.json or a plugin's header is never a path the agent names.
 """
 from __future__ import annotations
 
 import posixpath
-from dataclasses import dataclass
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Iterable
 
 from servergate import confparse, logsource, nodeconfig, policy, systemd, webconfig
 from servergate.nodeconfig import File, Wanted
@@ -93,6 +97,43 @@ PM2_HOMES = (
 
 LOG_SOURCES = Script(UNITS + PM2_HOMES + "true")
 
+# Processes, with their systemd unit, working directory, binary and listening sockets.
+PROCESSES = (
+    "echo '@@ processes'; ps -ww -eo pid,ppid,etimes,rss,user:32,args 2>&1; "
+    "echo '@@ cgroups'; grep -H -m 1 -E '^0::|name=systemd' /proc/[0-9]*/cgroup 2>/dev/null; "
+    "echo '@@ links'; ls -l /proc/[0-9]*/cwd /proc/[0-9]*/exe 2>/dev/null; "
+    "echo '@@ listening'; ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null; ss -xlp 2>/dev/null; ")
+
+# Node.js installations: the login PATH, the distribution, n, nvm, volta, fnm, asdf, Plesk, CloudLinux, cPanel.
+# `-v` runs only when the binary and its directory belong to root or to the login user; the global packages of each
+# are read from their package.json.
+NODE_PLACES = ("/usr/bin/node /usr/bin/nodejs /usr/local/bin/node /usr/local/n/versions/node/*/bin/node "
+               "/usr/local/nvm/versions/node/*/bin/node /opt/nvm/versions/node/*/bin/node "
+               "\"$HOME\"/.nvm/versions/node/*/bin/node /home/*/.nvm/versions/node/*/bin/node "
+               "\"$HOME\"/.volta/tools/image/node/*/bin/node /home/*/.volta/tools/image/node/*/bin/node "
+               "\"$HOME\"/.local/share/fnm/node-versions/*/installation/bin/node "
+               "/home/*/.local/share/fnm/node-versions/*/installation/bin/node "
+               "\"$HOME\"/.asdf/installs/nodejs/*/bin/node /home/*/.asdf/installs/nodejs/*/bin/node "
+               "/opt/plesk/node/*/bin/node /opt/alt/alt-nodejs*/root/usr/bin/node /opt/cpanel/ea-nodejs*/bin/node")
+VERSION_LINE = "grep -H -m 1 -E '^[[:space:]]*\"version\"[[:space:]]*:' -- "
+RUNTIMES = (
+    "echo '@@ runtimes'; echo \"user $(id -un)|$(id -u)|$HOME\"; echo \"path $(command -v node 2>/dev/null)\"; "
+    "me=$(id -u); seen=' '; "
+    "for b in $(command -v node 2>/dev/null) $(command -v nodejs 2>/dev/null) " + NODE_PLACES + "; do "
+    "[ -f \"$b\" ] && [ -x \"$b\" ] || continue; r=$(readlink -f -- \"$b\") || continue; "
+    "case \"$seen\" in *\" $r \"*) continue;; esac; seen=\"$seen$r \"; "
+    "ok=1; for x in \"$r\" \"${{r%/*}}\"; do u=$(stat -c %u -- \"$x\" 2>/dev/null); "
+    "[ \"$u\" = 0 ] || [ \"$u\" = \"$me\" ] || ok=0; done; "
+    "v=''; [ \"$ok\" = 1 ] && v=$(NODE_OPTIONS= \"$r\" -v 2>/dev/null); "
+    "echo \"runtime $b|$r|$(stat -c %U -- \"$r\" 2>/dev/null)|$v\"; echo \"globals $r\"; p=${{r%/bin/*}}; "
+    + VERSION_LINE + "\"$p\"/lib/node_modules/*/package.json \"$p\"/lib/node_modules/@*/*/package.json "
+    "\"$p\"/share/nodejs/npm/package.json 2>/dev/null; "
+    "[ \"$p\" = /usr ] && " + VERSION_LINE + "/usr/local/lib/node_modules/*/package.json "
+    "/usr/local/lib/node_modules/@*/*/package.json 2>/dev/null; done; ")
+
+# What node_apps joins, and node_lockfiles and permissions after it: processes, units, installations, PM2 homes.
+DISCOVERY = Script(PROCESSES + UNITS + RUNTIMES + PM2_HOMES + "true")
+
 
 # -- the files the host declares -----------------------------------------------------------------------------------
 
@@ -122,10 +163,11 @@ def documents(text: str, marker: str) -> list[tuple[str, str]]:
     return found
 
 
-def fetch(ctx: Context, host: str, wanted: list[Wanted],
-          declared: dict[policy.DeclaredKind, set[str]]) -> dict[Wanted, File]:
+def fetch(ctx: Context, host: str, wanted: list[Wanted], declared: dict[policy.DeclaredKind, set[str]],
+          reader: Script = READ_FILES) -> dict[Wanted, File]:
     """Read the wanted files in two connections: resolve every directory and file, check each file with policy.py
-    against `declared` (kind -> the directories the host's configuration declares), read the accepted ones."""
+    against `declared` (kind -> the directories the host's configuration declares), read the accepted ones with
+    `reader`, a script that prints them as READ_FILES does."""
     results: dict[Wanted, File] = {}
     if not wanted:
         return results
@@ -137,26 +179,184 @@ def fetch(ctx: Context, host: str, wanted: list[Wanted],
         if real_directory is None or real is None:
             results[item] = File(paths[item])
             continue
-        try:
-            policy.check_declared_file(item.kind, declared.get(item.kind, set()), item.directory, real_directory,
-                                       item.name, real)
-        except Refused as refusal:
-            results[item] = File(real, note=str(refusal))
-            continue
-        accepted.setdefault(real, []).append(item)
+        checked = check(item, declared, real_directory, real)
+        if isinstance(checked, File):
+            results[item] = checked
+        else:
+            accepted.setdefault(real, []).append(item)
+    return {**results, **read_accepted(ctx, host, accepted, reader)}
+
+
+def check(item: Wanted, declared: dict[policy.DeclaredKind, set[str]], real_directory: str, real: str) -> File | None:
+    """None when policy.py lets `item`, resolved to `real` in `real_directory`, be read; else the File that says why
+    not."""
+    try:
+        policy.check_declared_file(item.kind, declared.get(item.kind, set()), item.directory, real_directory,
+                                   item.name, real)
+    except Refused as refusal:
+        return File(real, note=str(refusal))
+    return None
+
+
+def read_accepted(ctx: Context, host: str, accepted: dict[str, list[Wanted]], reader: Script) -> dict[Wanted, File]:
+    """Read the files policy.py accepted (resolved path -> what asked for it) in one connection with `reader`. A failed
+    read is the note of each file."""
     if not accepted:
-        return results
+        return {}
     marker = new_marker()
     try:
-        text = ctx.ssh.read(host, READ_FILES.render(paths="\n".join(accepted), marker=marker), documents=marker)
+        text = ctx.ssh.read(host, reader.render(paths="\n".join(accepted), marker=marker), documents=marker)
     except Failed as failure:   # each accepted file says why it was not read
         failed = " ".join(str(failure).splitlines()[:2])
-        return {**results, **{item: File(real, note=failed) for real, items in accepted.items() for item in items}}
+        return {item: File(real, note=failed) for real, items in accepted.items() for item in items}
+    results: dict[Wanted, File] = {}
     for header, body in documents(text, marker):
         written, _, path = header.partition(" ")
         for item in accepted.get(path, []):
             results[item] = File(path, body if written.isdigit() else None, int(written) if written.isdigit() else None)
     return results
+
+
+# -- paths that a fixed pattern finds under a declared directory --------------------------------------------------
+
+# A relative pattern spliced into a script: path components of letters, digits, `.`, `_`, `-` and `*`.
+SAFE_PATTERN = re.compile(r"[\w.*-]+(?:/[\w.*-]+)*")
+
+
+def matching(patterns: tuple[str, ...]) -> str:
+    """The template of a Script constant, placeholders {directories} and {marker}: for each directory of
+    {directories} (one per line) that exists, a line `<marker> dir <directory>`, then a line `<marker> match <path>`
+    for each existing path that one of `patterns` expands to inside it, each followed by the line `readlink -f` prints
+    for it; every line ends with confparse.SEAL. `patterns` are the relative shell globs of a policy.py table:
+    constants, never a value a tool receives."""
+    for pattern in patterns:
+        if not SAFE_PATTERN.fullmatch(pattern) or any(part in (".", "..") for part in pattern.split("/")):
+            raise ValueError(f"{pattern!r} is not a relative pattern of plain path components")
+    globs = " ".join('"$d"/' + pattern for pattern in patterns)
+    seal = confparse.SEAL
+    return ("printf '%s\\n' {directories} | while IFS= read -r d; do [ -d \"$d\" ] || continue; "
+            f"printf '%s dir %s{seal}\\n' {{marker}} \"$d\"; printf '%s{seal}\\n' \"$(readlink -f -- \"$d\")\"; "
+            "for p in " + globs + "; do [ -e \"$p\" ] || continue; "
+            f"printf '%s match %s{seal}\\n' {{marker}} \"$p\"; printf '%s{seal}\\n' \"$(readlink -f -- \"$p\")\"; "
+            "done; done; true")
+
+
+@dataclass
+class Expansion:
+    """A declared directory as the host sees it: where it resolves, and what the patterns found inside it."""
+
+    real: str | None = None                                 # None: it is not a directory of the host
+    found: dict[str, str] = field(default_factory=dict)     # path relative to the directory -> where it resolves
+    masked: int = 0                                         # paths found that redaction masked: not read
+
+
+def expand(ctx: Context, host: str, script: Script, directories: Iterable[str]) -> dict[str, Expansion]:
+    """Run a `matching` script over `directories` in one connection. A directory or a path that does not resolve to
+    exactly one absolute line is left out; so is a directory holding a line break, which is never sent. A failed read
+    raises Failed."""
+    asked = [directory for directory in dict.fromkeys(directories)
+             if directory.startswith("/") and "\n" not in directory and "\r" not in directory]
+    if not asked:
+        return {}
+    marker = new_marker()
+    text = ctx.ssh.read(host, script.render(directories="\n".join(asked), marker=marker))
+    return parse_expansions(text, marker, asked)
+
+
+def parse_expansions(text: str, marker: str, asked: list[str]) -> dict[str, Expansion]:
+    """The output of a `matching` script: each answer is the one line after its marker line. A path whose marker
+    line shows twice, or whose answer is not one absolute line, is left out; so is a line that redaction masked, which its directory counts."""
+    answers: dict[tuple[str, str], list[str]] = {}
+    seen: Counter[tuple[str, str]] = Counter()
+    masked: Counter[str] = Counter()
+    current: tuple[str, str] | None = None
+    directory: str | None = None
+    for raw in text.split("\n"):
+        line, sealed = confparse.unseal(raw)
+        if not sealed:
+            if raw.startswith(marker + " "):   # a masked marker line: what follows belongs to nothing asked
+                if raw.startswith(marker + " match ") and directory in asked:
+                    masked[directory] += 1
+                current = None
+                directory = None if raw.startswith(marker + " dir ") else directory
+            elif current is not None and raw:
+                answers[current].append("")   # a masked answer: not an absolute path, left out below
+                if current[1]:
+                    masked[current[0]] += 1
+            continue
+        if line.startswith(marker + " dir "):
+            directory = line[len(marker) + len(" dir "):]
+            current = (directory, "") if directory in asked else None
+        elif line.startswith(marker + " match "):
+            path = line[len(marker) + len(" match "):]
+            prefix = directory.rstrip("/") + "/" if directory in asked and directory else ""
+            inside = prefix and path.startswith(prefix) and len(path) > len(prefix)
+            current = (directory, path[len(prefix):]) if inside and directory else None
+        elif current is not None and line:
+            answers[current].append(line)
+            continue
+        else:
+            continue
+        if current is not None:
+            seen[current] += 1
+            answers[current] = []
+    found: dict[str, Expansion] = {}
+    for (directory, relative), lines in answers.items():
+        if seen[(directory, relative)] != 1 or len(lines) != 1 or not lines[0].startswith("/"):
+            continue
+        expansion = found.setdefault(directory, Expansion())
+        if relative:
+            expansion.found[relative] = lines[0]
+        else:
+            expansion.real = lines[0]
+    for directory, expansion in found.items():
+        expansion.masked = masked[directory]
+    return {directory: expansion for directory, expansion in found.items() if expansion.real is not None}
+
+
+def accept(kind: policy.DeclaredKind, declared: set[str],
+           expansions: dict[str, Expansion]) -> tuple[dict[str, list[Wanted]], dict[Wanted, File]]:
+    """Each path the patterns found, checked with policy.py: (resolved path -> what asks for it) for those that may
+    be read, and the File that says why for the others."""
+    accepted: dict[str, list[Wanted]] = {}
+    refused: dict[Wanted, File] = {}
+    for directory, expansion in expansions.items():
+        for relative, real in expansion.found.items():
+            item = Wanted(kind, directory, relative)
+            checked = check(item, {kind: declared}, expansion.real or "", real)
+            if checked is None:
+                accepted.setdefault(real, []).append(item)
+            else:
+                refused[item] = checked
+    return accepted, refused
+
+
+# -- the Node.js applications, as node_apps joins them --------------------------------------------------------------
+
+@dataclass
+class NodeHost:
+    found: nodeconfig.Discovery
+    configuration: webconfig.Configuration | None
+    files: dict[Wanted, File]
+    roots: set[str]              # the application roots the host declares
+
+
+def inspect(ctx: Context, host: str) -> NodeHost:
+    """Everything node_apps joins. A failed discovery raises Failed; without the web configuration, no site is
+    joined."""
+    found = nodeconfig.parse_discovery(ctx.ssh.read(host, DISCOVERY.render()))
+    configuration = web_configuration_if_readable(ctx, host)
+    roots = nodeconfig.app_roots(found, configuration)
+    declared: dict[policy.DeclaredKind, set[str]] = {
+        "app": set(roots), "pm2": set(found.pm2_homes),
+        "docroot": configuration.docroots() if configuration else set()}
+    files = fetch(ctx, host, nodeconfig.wanted_files(found, configuration, roots), declared)
+    nodeconfig.read_dumps(found, files)
+    later = [root for root in nodeconfig.later_roots(found, configuration, files) if root not in declared["app"]]
+    if later:
+        declared["app"] |= set(later)
+        files.update(fetch(ctx, host, nodeconfig.wanted_app_files(later), declared))
+    return NodeHost(found, configuration, files, declared["app"])
 
 
 @dataclass
@@ -197,16 +397,19 @@ def readable(ctx: Context, host: str, path: str, declared_logs: bool = False) ->
 def declared_log_directories(ctx: Context, host: str, real: str) -> list[tuple[str, str]]:
     """The log files the configuration declares under the name of `real` or a name `real` is a rotation of, each
     with its directory resolved on the host, all in one connection: nginx, Apache and PHP, then the Node.js
-    applications (systemd units, PM2 dumps), read only when the first declare no log of that name. A configuration
-    that cannot be read declares no log; a directory that does not resolve declares none either."""
+    applications (systemd units, PM2 dumps), read only when the first declare no log of that name, then those an
+    application writes next to a docroot. A configuration that cannot be read declares no log; a directory that does
+    not resolve declares none either."""
     name = posixpath.basename(real)
 
     def named(logs: list[logsource.DeclaredLog]) -> list[str]:
         return [log.path for log in logs if log.path and policy.is_rotation(posixpath.basename(log.path), name)]
 
     configuration = web_configuration_if_readable(ctx, host)
-    paths = named(webconfig.declared_logs(configuration)) if configuration is not None else []
-    if not paths:
+    web = webconfig.declared_logs(configuration) if configuration is not None else []
+    paths = named([log for log in web if not log.presumed])
+    if not paths:   # a `*.log` presumed next to a docroot matches most names: it does not count here
         paths = named(node_log_sources(ctx, host).logs)
+    paths += named([log for log in web if log.presumed])
     directories = ctx.ssh.resolve_all(host, [posixpath.dirname(path) for path in paths])
     return [(path, directories[posixpath.dirname(path)]) for path in paths if posixpath.dirname(path) in directories]
