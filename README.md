@@ -23,11 +23,9 @@ macOS, Linux, WSL or Git Bash:
 ```sh
 # once per repository whose agent should see the servers
 cd /path/to/client-repo
-SPEC=git+https://github.com/LalbaAnthony/servergate.git@main   # the latest release
-
-uvx --from "$SPEC" servergate hosts                            # the aliases you have, and their login user
-uvx --from "$SPEC" servergate install --hosts acme-preprod,acme-prod
-uvx --from "$SPEC" servergate doctor --host acme-preprod       # live, read-only check
+SPEC=git+https://github.com/LalbaAnthony/servergate.git@main             # the latest release
+uvx --from "$SPEC" servergate install --hosts acme-preprod,acme-prod     # run `uvx --from "$SPEC" servergate hosts` to see available hosts
+uvx --from "$SPEC" servergate doctor --host acme-preprod                 # live, read-only check
 ```
 
 Windows PowerShell:
@@ -35,11 +33,9 @@ Windows PowerShell:
 ```powershell
 # once per repository whose agent should see the servers
 cd C:\path\to\client-repo
-$SPEC = "git+https://github.com/LalbaAnthony/servergate.git@main"   # the latest release
-
-uvx --from "$SPEC" servergate hosts                            # the aliases you have, and their login user
-uvx --from "$SPEC" servergate install --hosts "acme-preprod,acme-prod"
-uvx --from "$SPEC" servergate doctor --host acme-preprod       # live, read-only check
+$SPEC = "git+https://github.com/LalbaAnthony/servergate.git@main"        # the latest release
+uvx --from "$SPEC" servergate install --hosts "acme-preprod,acme-prod"   # run `uvx --from "$SPEC" servergate hosts` to see available hosts
+uvx --from "$SPEC" servergate doctor --host acme-preprod                 # live, read-only check
 ```
 
 Restart Claude Code in that repository and approve the `servergate` server. Then ask: "Which `memory_limit` does the site run with on acme-preprod?"
