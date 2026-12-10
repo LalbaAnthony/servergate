@@ -2,7 +2,8 @@
 import shlex
 
 import pytest
-from conftest import FAILED_REPLY, FAILURE, NODE_CONFIGURATION, NODE_FILES, SERVER_CLOCK, section
+from conftest import (FAILED_REPLY, FAILURE, INCLUDE_MATCHES_TEXT, NODE_CONFIGURATION, NODE_FILES, SERVER_CLOCK,
+                      section)
 
 from servergate import policy
 from servergate.tools.declared import CONFIGURATION, LOG_SOURCES
@@ -50,7 +51,8 @@ def test_logs_joins_the_files_to_what_writes_them(tools, host, site_configuratio
         + "@@ declared /var/log/nginx|/var/log/nginx/acme.error.log\n@@ absent /var/log/php/acme.error.log\n"
         "@@ declared /var/log|/var/log/php8.3-fpm.log\n" + stat(7200, 0, "/var/log/php8.3-fpm.log", "regular empty file")))
     out = tools.logs("acme-prod")
-    assert host.calls == [CONFIGURATION.render().text, LOG_SOURCES.render().text, script]
+    assert host.calls[:1] + host.calls[2:] == [CONFIGURATION.render().text, LOG_SOURCES.render().text, script]
+    assert INCLUDE_MATCHES_TEXT.fullmatch(host.calls[1])   # the include line of the configuration
     assert out.startswith("server time 2026-12-05 10:00:00 (UTC+0100)\n\ndeclared by the configuration:\n")
     assert ("/var/log/nginx/acme.access.log  1.2 KB, written 1 min ago (2026-12-05 09:59); 2 rotations, 7.8 KB, "
             "oldest 2026-12-03\n  access log of nginx site acme.example www.acme.example "

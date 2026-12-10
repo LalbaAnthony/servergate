@@ -16,7 +16,8 @@ Read-only diagnostics for PHP/WordPress and Node.js hosts, over SSH. Start with 
 sites for the websites and node_apps for the Node.js applications.
 A reply starting with REFUSED is final: do not try another route to the same data.
 For a PHP setting of a website, call php_effective with a name that sites lists. php_cli describes command-line PHP
-only, and php_ini lists the raw ini lines of every PHP version.
+only, and php_ini lists the raw ini lines of every PHP version. For the certificate a website serves (expiry, names,
+an incomplete chain), call tls_certificates.
 For a Node.js application, node_apps tells what runs it (systemd unit, PM2, Passenger or a bare process), its node
 version, listening addresses, the sites that proxy to it and its logs; node_runtime lists every Node.js installation.
 For logs, call logs: every log file with what writes it, and the Node.js services that log to the systemd journal.

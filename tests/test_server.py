@@ -22,8 +22,8 @@ def tool_names(config: Config) -> list[str]:
 def test_server_exposes_the_tools_and_wordpress_and_pm2_status_only_when_configured():
     base = ["composer_packages", "drift", "host_overview", "journal", "list_dir", "list_hosts", "log_summary", "logs",
             "node_apps", "node_lockfiles", "node_runtime", "permissions",
-            "php_cli", "php_effective", "php_ini", "read_config_or_log", "sites", "system", "uploads_php",
-            "web_server_config", "wordpress_inventory"]
+            "php_cli", "php_effective", "php_ini", "read_config_or_log", "sites", "system", "tls_certificates",
+            "uploads_php", "web_server_config", "wordpress_inventory"]
     assert tool_names(Config()) == base
     assert tool_names(Config(wp_docroots=("/var/www/acme/",))) == sorted(base + ["wordpress"])
     assert tool_names(Config(pm2_status=True)) == sorted(base + ["pm2_status"])
@@ -82,6 +82,7 @@ def test_every_choice_of_every_tool_has_a_script(make_tools, host, spec):
 @pytest.mark.parametrize("tool, arguments, failing", [
     ("sites", {}, CONFIGURATION.render().text),
     ("php_effective", {"site": "acme.example"}, CONFIGURATION.render().text),
+    ("tls_certificates", {}, CONFIGURATION.render().text),
     ("logs", {}, CONFIGURATION.render().text),
     ("node_apps", {}, DISCOVERY.render().text),
     ("wordpress_inventory", {}, CONFIGURATION.render().text),

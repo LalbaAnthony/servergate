@@ -33,6 +33,7 @@ def php_cli(ctx: Context, host: str, what: PhpCliQuery, grep: str = "") -> str:
 @tool
 def php_ini(ctx: Context, host: str, sapi: Sapi, grep: str = "") -> str:
     """Active directives of the PHP ini files of one SAPI, as file:line:directive. Includes conf.d and,
-    for fpm, the pool files (php_admin_value overrides). `grep` keeps the lines that contain it,
+    for fpm, the pool files (php_admin_value overrides); the PHP builds of Plesk and cPanel are read with cli and
+    fpm. `grep` keeps the lines that contain it,
     for example grep="memory_limit". The last matching line of the last file wins."""
     return keep(ctx.ssh.text(host, PHP_INI[sapi].render()), grep)

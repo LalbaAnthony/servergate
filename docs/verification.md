@@ -238,6 +238,21 @@ Found and fixed on the way: a line masked by the redaction (a name holding `pass
 
 Not run: any host, and so no `servergate doctor --host`; the new scripts have run only under `dash` on files the tests build, never against a real WordPress, Laravel, Symfony, Bedrock or Node.js deployment; BusyBox `stat`, `sha256sum` and `id`; the two new refusal checks of `doctor` (`drift` of `/etc`, `drift` against `../..`).
 
+### Web configuration: includes followed, Plesk and cPanel layouts, `tls_certificates`, branch `feat/web-configuration`, 10 December 2026
+
+Windows 11, uv 0.13.13, CPython 3.14.6; Linux in Docker, image `ghcr.io/astral-sh/uv:python3.12-bookworm` (Debian 12, `dash` as `sh`, CPython 3.12.12), a copy of the working tree mounted read-only.
+
+| Run                                                                                                   | Result                                                                                              |
+| ----------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `uv run pytest`, `mcp` 2.3.0 (the lock), Windows                                                      | 891 passed, 16 skipped (the POSIX `sh` tests, skipped on Windows by design)                         |
+| `uv run --with "mcp>=1.30,<2" pytest`, Windows                                                        | 891 passed, 16 skipped                                                                              |
+| `uv run pytest`, Linux                                                                                | 907 passed, none skipped: the sixteen POSIX `sh` tests ran, the three new ones included             |
+| `uvx ruff check --select F,E9 src tests`, `uv lock --check`                                           | No finding; lock up to date                                                                         |
+| `test_every_script_parses_under_sh`, Git Bash `sh`                                                    | 57 scripts parsed, the three new ones included                                                      |
+| The new scripts under `dash`, on files built by the tests: the include globs with a space in a directory name, a symbolic link, a directory and a pattern holding `$(touch pwn)`; the active lines of an included file; the handshake script with a fake `openssl` on `PATH`, as 3.0 and as 1.0.2 | Each parsed as the tools parse it; no file created by the pattern; with 1.0.2, no handshake and nothing written in `HOME` |
+
+Not run: any host, and so no `servergate doctor --host`; no real Plesk or cPanel host, so the include chain of Plesk (`conf.d/zz010_psa_nginx.conf`, `plesk.conf.d/vhosts/*.conf`, `/var/www/vhosts/system/<domain>/conf/`) and cPanel's `/etc/apache2/conf.d/userdata/` are as documented by the panels, not as observed; a real `openssl s_client` (the output it parses is modelled on the format of OpenSSL 3.0, not captured from a run); OpenSSL 1.1.1 and LibreSSL; a host without `timeout`; BusyBox `sh` and `readlink`.
+
 ## 0.1.0, sandbox, 5 December 2026
 
 Environment: Ubuntu 24.04.5, OpenSSH 9.6p1, PHP 8.3.6 (CLI, FPM and Apache module), Apache 2.4.58, nginx 1.24.0, uv 0.11.32, Claude Code 2.1.337. Target: a local `sshd`, an unprivileged account, a root alias, a dummy site with fake secrets. No real server.

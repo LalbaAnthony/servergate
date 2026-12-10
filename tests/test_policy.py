@@ -27,6 +27,46 @@ def test_path_readable():
     assert not policy.path_readable(config, "/etc/php.ini.bak") and not policy.path_readable(config, "/")
 
 
+@pytest.mark.parametrize("real, readable", [
+    ("/var/www/vhosts/system/acme.example/conf/nginx.conf", True),
+    ("/var/www/vhosts/system/acme.example/conf/vhost_nginx.conf", True),
+    ("/var/www/vhosts/system/acme.example/etc/php.ini", True),
+    ("/var/www/vhosts/system/acme.example/conf", True),
+    ("/opt/plesk/php/8.3/etc/php.ini", True), ("/opt/plesk/php/8.3/etc/php-fpm.d/acme.example.conf", True),
+    ("/opt/cpanel/ea-php82/root/etc/php.ini", True), ("/opt/cpanel/ea-php82/root/etc/php.d/10-opcache.ini", True),
+    ("/opt/cpanel/ea-php/root/etc/php.ini", True),
+    # the vhost directories themselves, and what a `*` must not reach
+    ("/var/www/vhosts/acme.example/httpdocs/index.php", False), ("/var/www/vhosts/system/acme.example/logs/x", False),
+    ("/var/www/vhosts/system/conf/x", False), ("/var/www/vhosts/system/../conf/x", False),
+    ("/var/www/vhosts/system/./conf/x", False), ("/var/www/vhosts/system/a/b/conf/x", False),
+    ("/var/www/vhosts/system/acme.example/confx/x", False), ("/opt/plesk/php/8.3/bin/php", False),
+    ("/opt/cpanel/ea-php82/root/usr/bin/php", False), ("/opt/cpanel/ea-ruby27/root/etc/x", False),
+])
+def test_the_panel_roots_are_conf_and_etc_directories_only(real, readable):
+    assert policy.path_readable(Config(), real) is readable
+
+
+def test_a_root_with_a_star_matches_one_component_per_star():
+    assert policy.under_root("/opt/cpanel/ea-php82/root/etc", "/opt/cpanel/ea-php*/root/etc/")
+    assert not policy.under_root("/opt/cpanel/ea-php8/2/root/etc/x", "/opt/cpanel/ea-php*/root/etc/")
+    assert policy.under_root("/var/log/x", "/var/log/") and not policy.under_root("/var/logs", "/var/log/")
+    assert policy.under_root("/srv/a.b+c/x", "/srv/a.b+c/") and not policy.under_root("/srv/aXb/x", "/srv/a.b/x/")
+
+
+def test_an_included_file_is_read_only_under_a_root_and_never_a_secrets_file():
+    config = Config()
+    policy.check_included_file(config, "/etc/nginx/snippets/a.conf", "/etc/nginx/snippets/a.conf")
+    policy.check_included_file(config, "/etc/nginx/conf.d/zz010_psa_nginx.conf",
+                               "/var/www/vhosts/system/acme.example/conf/nginx.conf")
+    with pytest.raises(Refused, match=r"^REFUSED: /etc/nginx/x.conf resolves to /home/deploy/x.conf, which is outside the "
+                                      r"readable roots$"):
+        policy.check_included_file(config, "/etc/nginx/x.conf", "/home/deploy/x.conf")
+    with pytest.raises(Refused, match=r"^REFUSED: /home/deploy/x.conf is outside the readable roots$"):
+        policy.check_included_file(config, "/home/deploy/x.conf", "/home/deploy/x.conf")
+    with pytest.raises(Refused, match="secrets file"):
+        policy.check_included_file(config, "/etc/nginx/ssl.conf", "/etc/nginx/ssl/site.key")
+
+
 @pytest.mark.parametrize("path, secret", [
     ("/var/www/acme/.env", True), ("/var/www/acme/.env.local", True), ("/var/www/acme/wp-config.php", True),
     ("/var/www/acme/wp-config-sample.php", True), ("/etc/ssl/private/site.key", True), ("/home/x/.ssh/id_ed25519", True),

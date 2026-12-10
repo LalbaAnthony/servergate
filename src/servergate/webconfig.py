@@ -4,8 +4,10 @@ Pure functions over text that already went through `SSH.read()`, redaction inclu
 decides a refusal. The text is the `file:line:content` output of `tools.active_lines`, in sections that a line
 `@@ <name>` opens.
 
-The model is small on purpose, and the replies say what it leaves out: include files are listed, not followed;
-regex server names, variables and `[PATH=]` / `[HOST=]` ini sections are not evaluated.
+The model is small on purpose, and the replies say what it leaves out: regex server names, variables and `[PATH=]` /
+`[HOST=]` ini sections are not evaluated. An include line is followed only when tools/declared.follow_includes read
+what it names (`Included`): its lines take its place, inside the block or virtual host that holds it; any other
+include line is listed with why it was not read.
 
 `declared_logs` lists every log file these lines name, and those an application writes next to a docroot they
 declare (policy.DOCROOT_LOGS), for the `logs` tool and for the rule that lets a declared log outside the readable
@@ -64,7 +66,7 @@ class Pool:
     """A PHP-FPM pool: a `[name]` section of the FPM configuration of one PHP version."""
 
     name: str
-    version: str | None          # from /etc/php/<version>/fpm/; None on the RHEL layout (/etc/php-fpm.d)
+    version: str | None          # from the path of its file (php_build); None on the RHEL layout (/etc/php-fpm.d)
     source: str                  # file:line of the [name] header
     directives: dict[str, str] = field(default_factory=dict)   # listen, user, pm...: the last line wins
     sources: dict[str, str] = field(default_factory=dict)      # directive -> file:line of the line that wins
@@ -114,6 +116,29 @@ class Handler:
 
 
 @dataclass(frozen=True)
+class Include:
+    """An nginx `include` or Apache `Include` / `IncludeOptional` line, and what became of it."""
+
+    written: str                  # the target as the line writes it
+    source: str                   # file:line
+    files: tuple[str, ...] = ()   # the files read in its place, resolved, in the order of the glob
+    note: str = ""                # why it, or some of the files it matches, was not read
+    covered: bool = False         # what it names was read with the configuration itself
+
+    def describe(self) -> str:
+        if not self.files and not self.covered:
+            return f"include, not read: {self.written}" + (f" ({self.note})" if self.note else "")
+        shown = ", ".join(self.files[:MAX_FILES_SHOWN])
+        if len(self.files) > MAX_FILES_SHOWN:
+            shown += f" and {len(self.files) - MAX_FILES_SHOWN} more"
+        line = f"include: {self.written}" + (f" -> {shown}" if shown else " (read with the configuration)")
+        return line + (f"; not read: {self.note}" if self.note else "")
+
+
+MAX_FILES_SHOWN = 5
+
+
+@dataclass(frozen=True)
 class Backend:
     """Where a site sends requests over HTTP: an nginx proxy_pass, an Apache ProxyPass."""
 
@@ -143,7 +168,8 @@ class Site:
     error_logs: list[str] = field(default_factory=list)
     log_sources: dict[str, str] = field(default_factory=dict)   # log path as written -> file:line that declares it
     certificates: list[str] = field(default_factory=list)
-    includes: list[str] = field(default_factory=list)
+    includes: list[Include] = field(default_factory=list)
+    tls: bool = False            # nginx `ssl on`, Apache `SSLEngine on`: every address of the site speaks TLS
 
     @property
     def label(self) -> str:
@@ -174,6 +200,8 @@ class Configuration:
     apache_user: str | None = None    # Apache's User and Group: who runs the PHP of its PHP module
     apache_group: str | None = None
     apache_note: str = ""        # what was assumed to read them
+    includes: list[Include] = field(default_factory=list)   # include lines outside the sites not read in full
+    include_notes: list[str] = field(default_factory=list)  # why includes were not all followed: a failure, a loop
 
     def find(self, name: str) -> list[Site]:
         """The sites answering to `name`: exact names first, else wildcard names (*.example.com, .example.com)."""
@@ -212,31 +240,189 @@ def wildcard_match(pattern: str, name: str) -> bool:
 
 # -- entry point -------------------------------------------------------------------------------------------------
 
-def parse(text: str) -> Configuration:
+def parse(text: str, included: Included | None = None) -> Configuration:
+    """The configuration that tools/declared.CONFIGURATION printed, with the files its include lines led to when
+    `included` holds them; without it, include lines are listed, not followed."""
     by_name = sections(text)
     nginx, _ = config_lines(by_name.get("nginx", []))
     apache, apache_other = config_lines(by_name.get("apache", []))
     php, _ = config_lines(by_name.get("php", []))
     pools, fpm_logs = fpm_pools([line for line in php if FPM_FILE.match(line.file)])
     ini, scoped = ini_settings([line for line in php if not FPM_FILE.match(line.file)])
-    statements = nginx_statements(nginx)
-    sites = nginx_sites(statements)
-    vhosts, apache_php, apache_logs = apache_sites(apache, apache_modules(apache_other))
+    splice = Splice(included, apache_server_root(apache))
+    statements = splice.nginx(nginx_statements(nginx))
+    sites = nginx_sites(statements, splice)
+    apache = splice.apache(apache)
+    vhosts, apache_php, apache_logs, apache_includes = apache_sites(apache, apache_modules(apache_other), splice)
     sites += vhosts
     link(sites, pools)
     missing = [f"{name}: {raw[len(NOT_FOUND):]}" for name, raws in by_name.items() for raw in raws
                if raw.startswith(NOT_FOUND)]
     apache_user, apache_group, apache_note = apache_run_as(apache)
+    includes = [] if included is None else [
+        include for include in nginx_global_includes(statements, splice) + apache_includes
+        if include.note or not (include.files or include.covered)]
+    notes = [] if included is None else included.notes + list(dict.fromkeys(splice.loops))
     return Configuration(sites=sites, pools=pools, ini=ini, scoped=scoped, apache_php=apache_php, fpm_logs=fpm_logs,
                          server_logs=nginx_server_logs(statements) + apache_logs,
                          missing=missing, web_server_read=bool(nginx or apache),
                          complete=not any(raw.startswith(TRUNCATED_PREFIX) for raw in text.splitlines()),
-                         apache_user=apache_user, apache_group=apache_group, apache_note=apache_note)
+                         apache_user=apache_user, apache_group=apache_group, apache_note=apache_note,
+                         includes=list(dict.fromkeys(includes)), include_notes=notes)
 
 
-def add(values: list[str], value: str) -> None:
+def add(values: list, value: object) -> None:
     if value not in values:
         values.append(value)
+
+
+# -- include lines -------------------------------------------------------------------------------------------------
+
+NGINX_PREFIX = "/etc/nginx"          # nginx reads a relative include from the directory of its nginx.conf
+APACHE_ROOTS = ("/etc/httpd", "/etc/apache2")   # Apache's ServerRoot on RHEL, and on Debian and cPanel
+MAX_INCLUDE_DEPTH = 4                # levels of include followed below the files the configuration read names
+INCLUDE_DIRECTIVES = {"nginx": frozenset({"include"}), "apache": frozenset({"include", "includeoptional"})}
+
+
+@dataclass(frozen=True)
+class IncludeRead:
+    """What the host holds for the absolute pattern of an include line (tools/declared.follow_includes)."""
+
+    files: tuple[str, ...] = ()   # the files read, resolved, in the order of the glob
+    notes: tuple[str, ...] = ()   # the files it matches that were not read, and why; or why it matches none
+    covered: int = 0              # files it matches that the configuration read had read already
+
+
+@dataclass
+class Included:
+    """What the include lines of the configuration led to on the host: by absolute pattern, what was found; by
+    resolved file, its active lines; by pattern found but not followed, why (a depth beyond MAX_INCLUDE_DEPTH, a
+    failed read)."""
+
+    patterns: dict[str, IncludeRead] = field(default_factory=dict)
+    lines: dict[str, list[Line]] = field(default_factory=dict)
+    covered: frozenset[str] = frozenset()   # the globs that the configuration read reads itself
+    unfollowed: dict[str, str] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)   # why some include lines were not followed at all
+
+
+def first_lines(text: str) -> dict[str, list[Line]]:
+    """The nginx and Apache lines that tools/declared.CONFIGURATION printed, by server."""
+    by_name = sections(text)
+    return {server: config_lines(by_name.get(server, []))[0] for server in INCLUDE_DIRECTIVES}
+
+
+def apache_server_root(lines: list[Line]) -> str:
+    """The directory Apache reads a relative include from: the ServerRoot its lines set (the last one wins), else
+    /etc/httpd when the RHEL files were read, else /etc/apache2."""
+    root = None
+    for line in lines:
+        words = apache_words(line.text.strip())
+        if len(words) > 1 and words[0].lower() == "serverroot":
+            value = unquoted(words[1]).rstrip("/")
+            if value.startswith("/") and "$" not in value:
+                root = value
+    if root:
+        return root
+    return APACHE_ROOTS[0] if any(line.file.startswith(APACHE_ROOTS[0] + "/") for line in lines) else APACHE_ROOTS[1]
+
+
+def unquoted(value: str) -> str:
+    value = value.strip()
+    return value[1:-1] if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'" else value
+
+
+def include_pattern(server: str, written: str, server_root: str) -> tuple[str | None, str]:
+    """The absolute pattern an include line names, or None and why it names none that servergate can follow. nginx
+    reads a relative path from /etc/nginx, Apache from its ServerRoot."""
+    value = unquoted(written)
+    if not value:
+        return None, "it names no file"
+    if "$" in value:
+        return None, "written with a variable"
+    if not value.startswith("/"):
+        value = posixpath.join(NGINX_PREFIX if server == "nginx" else server_root, value)
+    return "/" + posixpath.normpath(value).lstrip("/"), ""
+
+
+def include_lines(server: str, lines: list[Line]) -> Iterator[tuple[str, Line]]:
+    """(target as written, line) of every include line of `lines`, files of one server."""
+    if server == "nginx":
+        for statement in walk(nginx_statements(lines)):
+            if statement.name == "include" and statement.block is None and statement.args:
+                yield statement.args[0], statement.line
+        return
+    for line in lines:
+        words = apache_words(line.text.strip())
+        if len(words) > 1 and words[0].lower() in INCLUDE_DIRECTIVES["apache"]:
+            yield words[1], line
+
+
+def include_patterns(server: str, lines: list[Line], server_root: str) -> list[str]:
+    """The absolute pattern of every include line of `lines`, files of one server, in order and without repeats. A
+    line whose target cannot be followed, a variable for instance, names none."""
+    found = (include_pattern(server, written, server_root)[0] for written, _ in include_lines(server, lines))
+    return list(dict.fromkeys(pattern for pattern in found if pattern))
+
+
+@dataclass
+class Splice:
+    """Puts the lines of the files an include line led to in its place, and says what became of each include line."""
+
+    included: Included | None
+    server_root: str
+    loops: list[str] = field(default_factory=list)
+
+    def status(self, server: str, written: str, line: Line) -> Include:
+        if self.included is None:
+            return Include(written, line.source)
+        pattern, why = include_pattern(server, written, self.server_root)
+        if pattern is None:
+            return Include(written, line.source, note=why)
+        if pattern in self.included.covered:
+            return Include(written, line.source, covered=True)
+        read = self.included.patterns.get(pattern)
+        if read is None:
+            return Include(written, line.source, note=self.included.unfollowed.get(pattern, "not followed"))
+        return Include(written, line.source, read.files, "; ".join(read.notes), covered=read.covered > 0)
+
+    def files(self, server: str, written: str, line: Line, stack: tuple[str, ...]) -> list[str]:
+        """The files whose lines take the place of an include line: those read, never one that `stack`, the files
+        being spliced, already holds, never deeper than MAX_INCLUDE_DEPTH."""
+        if self.included is None:
+            return []
+        found = []
+        for path in self.status(server, written, line).files:
+            if path in stack:
+                self.loops.append(f"include loop: {line.source} leads back to {path}, not read again there")
+            elif len(stack) >= MAX_INCLUDE_DEPTH:
+                self.loops.append(f"{line.source}: more than {MAX_INCLUDE_DEPTH} levels of include, {path} not "
+                                  "read there")
+            else:
+                found.append(path)
+        return found
+
+    def nginx(self, statements: list[Statement], stack: tuple[str, ...] = ()) -> list[Statement]:
+        spliced: list[Statement] = []
+        for statement in statements:
+            if statement.block is not None:
+                spliced.append(dataclasses.replace(statement, block=self.nginx(statement.block, stack)))
+                continue
+            spliced.append(statement)
+            if statement.name == "include" and statement.args and self.included is not None:
+                for path in self.files("nginx", statement.args[0], statement.line, stack):
+                    spliced += self.nginx(nginx_statements(self.included.lines.get(path, [])), (*stack, path))
+        return spliced
+
+    def apache(self, lines: list[Line], stack: tuple[str, ...] = ()) -> list[Line]:
+        spliced: list[Line] = []
+        for line in lines:
+            spliced.append(line)
+            words = apache_words(line.text.strip())
+            if len(words) > 1 and words[0].lower() in INCLUDE_DIRECTIVES["apache"] and self.included is not None:
+                for path in self.files("apache", words[1], line, stack):
+                    spliced += self.apache(self.included.lines.get(path, []), (*stack, path))
+        return spliced
 
 
 # -- nginx -------------------------------------------------------------------------------------------------------
@@ -327,7 +513,7 @@ def nginx_directives(block: list[Statement], where: str = "") -> Iterator[tuple[
             yield from nginx_directives(statement.block, inner)
 
 
-def nginx_sites(statements: list[Statement]) -> list[Site]:
+def nginx_sites(statements: list[Statement], splice: Splice) -> list[Site]:
     upstreams = {statement.args[0]: [server.args[0] for server in statement.block or []
                                      if server.name == "server" and server.block is None and server.args]
                  for statement in walk(statements)
@@ -339,7 +525,7 @@ def nginx_sites(statements: list[Statement]) -> list[Site]:
             if statement.block is None:
                 continue
             if statement.name == "server" and parent in ("", "http"):
-                sites.append(nginx_site(statement, upstreams))
+                sites.append(nginx_site(statement, upstreams, splice))
             else:
                 visit(statement.block, statement.name)
 
@@ -347,20 +533,34 @@ def nginx_sites(statements: list[Statement]) -> list[Site]:
     return sites
 
 
-def nginx_site(server: Statement, upstreams: dict[str, list[str]]) -> Site:
+def nginx_global_includes(statements: list[Statement], splice: Splice) -> list[Include]:
+    """The include lines outside server blocks: main, http, events, stream."""
+    found: list[Include] = []
+    for statement in statements:
+        if statement.block is not None:
+            if statement.name != "server":
+                found += nginx_global_includes(statement.block, splice)
+        elif statement.name == "include" and statement.args:
+            found.append(splice.status("nginx", statement.args[0], statement.line))
+    return found
+
+
+def nginx_site(server: Statement, upstreams: dict[str, list[str]], splice: Splice) -> Site:
     site = Site("nginx", server.line.source)
     location_root: str | None = None
     for statement, where in nginx_directives(server.block or []):
         name, args = statement.name, statement.args
         if not args:
             continue
-        if not where and name in ("server_name", "listen", "root", "return"):
+        if not where and name in ("server_name", "listen", "root", "return", "ssl"):
             if name == "server_name":
                 site.names.extend(args)
             elif name == "listen":
                 site.listen.append(" ".join(args))
             elif name == "root":
                 site.docroot = args[0]
+            elif name == "ssl":
+                site.tls = args[0].lower() == "on"
             else:
                 site.redirects.append(" ".join(["return", *args]))
         elif name == "root":
@@ -389,7 +589,7 @@ def nginx_site(server: Statement, upstreams: dict[str, list[str]]) -> Site:
         elif name == "ssl_certificate":
             add(site.certificates, args[0])
         elif name == "include":
-            add(site.includes, args[0])
+            add(site.includes, splice.status("nginx", args[0], statement.line))
     if site.docroot is None:
         site.docroot = location_root
     return site
@@ -506,12 +706,14 @@ def server_name(value: str) -> str:
 APACHE_LOGS = {"errorlog": "errors", "customlog": "access", "transferlog": "access"}
 
 
-def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site], list[Setting], list[DeclaredLog]]:
-    """The virtual hosts, and the php_value and log lines outside any of them."""
+def apache_sites(lines: list[Line], modules: ApacheModules,
+                 splice: Splice) -> tuple[list[Site], list[Setting], list[DeclaredLog], list[Include]]:
+    """The virtual hosts, and the php_value, log and include lines outside any of them."""
     sites: list[Site] = []
     global_handlers: list[Handler] = []
     global_php: list[Setting] = []
     global_logs: list[DeclaredLog] = []
+    global_includes: list[Include] = []
     stack: list[tuple[str, str, str]] = []   # (lower-case name, name as written, arguments) of open containers
     site: Site | None = None
     for line in lines:
@@ -549,6 +751,8 @@ def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site],
         elif directive == "passengerlogfile" and args and site is None:
             global_logs.append(declared_log(args[0], line.file, line.source, "errors",
                                             "PassengerLogFile of Apache: the output of its applications"))
+        elif directive in INCLUDE_DIRECTIVES["apache"] and args:
+            add(site.includes if site else global_includes, splice.status("apache", args[0], line))
         elif site is None:
             continue
         elif directive in passenger.APACHE_PASSENGER and args:
@@ -565,13 +769,13 @@ def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site],
             site.log_sources.setdefault(args[0], line.source)
         elif directive == "sslcertificatefile" and args:
             add(site.certificates, args[0])
+        elif directive == "sslengine" and args:
+            site.tls = args[0].lower() == "on"
         elif directive in ("redirect", "redirectmatch", "redirectpermanent", "redirecttemp"):
             site.redirects.append(text)
         elif directive in ("proxypass", "proxypassmatch") and len(args) > 1 and args[1] != "!":
             add(site.proxies, args[1])
             site.backends.append(Backend(args[1], line.source, where))
-        elif directive in ("include", "includeoptional") and args:
-            add(site.includes, args[0])
     for site in sites:
         if site.handlers:
             continue
@@ -579,7 +783,7 @@ def apache_sites(lines: list[Line], modules: ApacheModules) -> tuple[list[Site],
             site.handlers = [dataclasses.replace(handler) for handler in global_handlers]
         elif modules.php_version and modules.php_file:
             site.handlers = [Handler("module", modules.php_file, modules.php_file, version=modules.php_version)]
-    return sites, global_php, global_logs
+    return sites, global_php, global_logs, global_includes
 
 
 # Debian's /etc/apache2/envvars, which apache2.conf names in its User and Group lines.
@@ -605,9 +809,36 @@ def apache_run_as(lines: list[Line]) -> tuple[str | None, str | None, str]:
 
 # -- PHP-FPM and ini files -----------------------------------------------------------------------------------------
 
-FPM_FILE = re.compile(r"^/etc/php/[^/]+/fpm/(?:php-fpm\.conf$|pool\.d/)|^/etc/php-fpm\.(?:conf$|d/)")
-PHP_VERSION = re.compile(r"^/etc/php/([^/]+)/")
+FPM_FILE = re.compile(r"^/etc/php/[^/]+/fpm/(?:php-fpm\.conf$|pool\.d/)|^/etc/php-fpm\.(?:conf$|d/)"
+                      r"|^/opt/plesk/php/[^/]+/etc/php-fpm\.(?:conf$|d/)"
+                      r"|^/opt/cpanel/ea-php\d+/root/etc/php-fpm\.(?:conf$|d/)")
 POOL_PHP = re.compile(r"^(php(?:_admin)?_(?:value|flag))\[([^\]]+)\]$")
+# The PHP builds whose version is in their path: Debian's, one directory per SAPI with its conf.d; Plesk's and
+# cPanel EasyApache 4's, one etc directory per version with its php.d, for every SAPI (ea-php82 is PHP 8.2).
+DEBIAN_PHP = re.compile(r"^(/etc/php/([^/]+)/[^/]+/)")
+PLESK_PHP = re.compile(r"^(/opt/plesk/php/([^/]+)/etc/)")
+CPANEL_PHP = re.compile(r"^(/opt/cpanel/ea-php(\d)(\d+)/root/etc/)")
+
+
+@dataclass(frozen=True)
+class PhpBuild:
+    """The PHP a configuration file belongs to, and the ini files it loads."""
+
+    version: str | None   # None on the RHEL layout, whose paths carry no version
+    ini: str              # the php.ini
+    scan: str             # the directory of the other ini files, read in name order
+
+
+def php_build(file: str) -> PhpBuild:
+    """The PHP build of an FPM or ini file, from its path; the RHEL layout (/etc/php.ini, /etc/php.d) otherwise."""
+    debian, plesk, cpanel = DEBIAN_PHP.match(file), PLESK_PHP.match(file), CPANEL_PHP.match(file)
+    if debian:
+        return PhpBuild(debian.group(2), debian.group(1) + "php.ini", debian.group(1) + "conf.d/")
+    if plesk:
+        return PhpBuild(plesk.group(2), plesk.group(1) + "php.ini", plesk.group(1) + "php.d/")
+    if cpanel:
+        return PhpBuild(f"{cpanel.group(2)}.{cpanel.group(3)}", cpanel.group(1) + "php.ini", cpanel.group(1) + "php.d/")
+    return PhpBuild(None, "/etc/php.ini", "/etc/php.d/")
 
 
 def ini_value(raw: str) -> str:
@@ -632,8 +863,7 @@ def fpm_pools(lines: list[Line]) -> tuple[list[Pool], list[tuple[str, str]]]:
     pools: dict[tuple[str | None, str], Pool] = {}
     logs: list[tuple[str, str]] = []
     for file, file_lines in itertools.groupby(lines, key=lambda line: line.file):
-        in_path = PHP_VERSION.match(file)
-        version = in_path.group(1) if in_path else None
+        version = php_build(file).version
         section: str | None = None
         for line in file_lines:
             text = line.text.strip()
@@ -695,6 +925,7 @@ def address_key(raw: str) -> str | None:
     if address.lower().startswith("unix:"):
         address = address[len("unix:"):].rstrip(":")
     if address.startswith("/"):
+        address = "/" + address.lstrip("/")   # Plesk's Apache writes proxy:unix:///var/www/vhosts/system/...
         path = "/run/" + address[len("/var/run/"):] if address.startswith("/var/run/") else address
         return None if "$" in path else f"unix:{path}"
     if address.lower().startswith("fcgi://"):
@@ -733,7 +964,7 @@ def link(sites: list[Site], pools: list[Pool]) -> None:
 
 def declared_logs(configuration: Configuration) -> list[DeclaredLog]:
     """Every log file the lines read name: the sites, the web servers outside them, the PHP-FPM pools (slowlog,
-    access.log, PHP error_log), PHP-FPM itself, the ini files. Logs that an include file declares are not seen."""
+    access.log, PHP error_log), PHP-FPM itself, the ini files. The lines of an include file count when it was read."""
     logs: list[DeclaredLog] = []
     for site in configuration.sites:
         for kind, label, paths in (("access", "access log", site.access_logs), ("errors", "error log", site.error_logs)):
@@ -799,13 +1030,17 @@ def describe_sites(configuration: Configuration) -> str:
         out += [f"  access log: {path}" for path in site.access_logs]
         out += [f"  error log: {path}" for path in site.error_logs]
         out += [f"  certificate: {path}" for path in site.certificates]
-        out += [f"  include, not read: {path}" for path in site.includes]
+        out += [f"  {include.describe()}" for include in site.includes]
         out.append("")
     linked = {id(handler.pool) for site in configuration.sites for handler in site.handlers if handler.pool}
     idle = [pool for pool in configuration.pools if id(pool) not in linked]
     if idle:
         out += ["PHP-FPM pools that no site above points to:"] + [f"  {pool.summary()}" for pool in idle] + [""]
     out += [f"PHP-FPM log: {path} ({source})" for path, source in configuration.fpm_logs]
+    if configuration.includes:
+        out += ["include lines outside the sites, not read in full: sites or logs they declare are missing above:"]
+        out += [f"  {include.source}: {include.describe()}" for include in configuration.includes]
+    out += configuration.include_notes
     out += configuration.missing
     return "\n".join(out).rstrip() + "\n"
 
@@ -827,14 +1062,14 @@ def php_layers(configuration: Configuration, site: Site, handler: Handler) -> li
     if handler.kind == "module":
         if not handler.version:
             return None
-        return [ini_layer(configuration, f"/etc/php/{handler.version}/apache2/"),
+        return [ini_layer(configuration, php_build(f"/etc/php/{handler.version}/apache2/")),
                 Layer("Apache php_value / php_admin_value outside virtual hosts", tuple(configuration.apache_php)),
                 Layer(f"Apache php_value / php_admin_value of {site.source}",
                       tuple(site.php) if site.server == "apache" else ())]
     pool = handler.pool
     if pool is None:
         return None
-    layers = [ini_layer(configuration, f"/etc/php/{pool.version}/fpm/" if pool.version else None),
+    layers = [ini_layer(configuration, php_build(file_of(pool.source))),
               Layer(f"pool {pool.name} ({pool.source}): php_value and php_flag, then php_admin_value and "
                     "php_admin_flag", tuple(pool.applied()))]
     if site.server == "nginx":
@@ -842,9 +1077,10 @@ def php_layers(configuration: Configuration, site: Site, handler: Handler) -> li
     return layers
 
 
-def ini_layer(configuration: Configuration, directory: str | None) -> Layer:
-    """php.ini then conf.d/*.ini of one SAPI directory (Debian), or /etc/php.ini then /etc/php.d/*.ini (RHEL)."""
-    main, conf_d = (directory + "php.ini", directory + "conf.d/") if directory else ("/etc/php.ini", "/etc/php.d/")
+def ini_layer(configuration: Configuration, build: PhpBuild) -> Layer:
+    """The php.ini of a PHP build, then the ini files of its scan directory: Debian's conf.d of one SAPI, Plesk's and
+    cPanel's php.d, or /etc/php.ini then /etc/php.d/*.ini (RHEL)."""
+    main, conf_d = build.ini, build.scan
 
     def in_chain(file: str) -> bool:
         return file == main or file.startswith(conf_d)

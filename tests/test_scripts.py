@@ -14,13 +14,13 @@ from pathlib import Path
 import pytest
 
 import servergate
-from servergate import manifest, nodeconfig, packages, permissions, wpfiles
+from servergate import certificates, manifest, nodeconfig, packages, permissions, wpfiles
 from servergate.output import redact, redact_documents
 from servergate.script import Script
 from servergate.ssh import RESOLVE_ALL
 from servergate.tools import declared
 from servergate.tools.active_lines import active_lines
-from servergate.tools.declared import LOG_SOURCES, READ_FILES
+from servergate.tools.declared import INCLUDE_MATCHES, INCLUDED_LINES, LOG_SOURCES, READ_FILES
 from servergate.tools.deployed import (DEPENDENCY_LINES, MANIFEST, STAT_PATHS, UPLOADS_MATCHES, UPLOADS_WALK,
                                        WP_HEADERS, WP_MATCHES)
 from servergate.tools.files import GZIP, READ_RANGE
@@ -28,6 +28,7 @@ from servergate.tools.hosts import OVERVIEW
 from servergate.tools.logs import LOG_FILES
 from servergate.tools.node import DISCOVERY, PM2_STATUS
 from servergate.tools.reading import SCAN_FILE
+from servergate.tools.sites import TLS_HANDSHAKES
 
 
 posix_sh = pytest.mark.skipif(sys.platform == "win32", reason="runs the remote scripts under a local POSIX sh")
@@ -71,7 +72,8 @@ def test_every_script_is_collected():
                      "servergate.tools.deployed.WP_MATCHES", "servergate.tools.deployed.WP_HEADERS",
                      "servergate.tools.deployed.UPLOADS_MATCHES", "servergate.tools.deployed.UPLOADS_WALK",
                      "servergate.tools.deployed.DEPENDENCY_LINES", "servergate.tools.deployed.STAT_PATHS",
-                     "servergate.tools.deployed.MANIFEST"):
+                     "servergate.tools.deployed.MANIFEST", "servergate.tools.declared.INCLUDE_MATCHES",
+                     "servergate.tools.declared.INCLUDED_LINES", "servergate.tools.sites.TLS_HANDSHAKES"):
         assert expected in names, expected
 
 
@@ -388,3 +390,57 @@ def test_the_manifest_digests_what_drift_compares_and_skips_the_rest(tmp_path):
     assert host.links == ["lib"] and not host.unreadable and not host.masked and not host.stopped
     assert "SECRET" not in out and "WP-CONFIG" not in out and "site.KEY" not in out
     assert manifest.local_side(app).files == host.files
+
+
+@posix_sh
+def test_the_include_scripts_expand_resolve_and_read_under_posix_sh(tmp_path):
+    snippets = tmp_path / "nginx dir" / "snippets"
+    snippets.mkdir(parents=True)
+    (snippets / "a.conf").write_text("# comment\ngzip on;\n\n  ; other\nclient_max_body_size 8m;\n")
+    (tmp_path / "real.conf").write_text("x;\n")
+    (snippets / "b.conf").symlink_to(tmp_path / "real.conf")
+    (snippets / "dir.conf").mkdir()
+    patterns = f"{snippets}/*.conf\n{tmp_path}/none/*.conf\n{snippets}/$(touch pwn).conf"
+    out = run_sh(INCLUDE_MATCHES.render(patterns=patterns, marker="@@m").text)
+    found = declared.parse_include_matches(redact(out), "@@m", patterns.split("\n"))
+    assert found[f"{snippets}/*.conf"].found == [(f"{snippets}/a.conf", f"{snippets}/a.conf"),
+                                                (f"{snippets}/b.conf", os.path.realpath(tmp_path / "real.conf")),
+                                                (f"{snippets}/dir.conf", f"{snippets}/dir.conf")]
+    assert found[f"{tmp_path}/none/*.conf"].found == [] and found[f"{snippets}/$(touch pwn).conf"].found == []
+    assert not (Path.cwd() / "pwn").exists() and not (snippets / "pwn").exists()
+    read = run_sh(INCLUDED_LINES.render(paths=f"{snippets}/a.conf\n{snippets}/dir.conf", marker="@@m").text)
+    assert read.splitlines() == [f"{snippets}/a.conf:2:gzip on;", f"{snippets}/a.conf:5:client_max_body_size 8m;",
+                                 f"@@m other {snippets}/dir.conf"]
+
+
+FAKE_OPENSSL = """#!/bin/sh
+case "$1" in
+version) echo "$OPENSSL_VERSION";;
+s_client) printf 'CONNECTED(00000003)\\n---\\nCertificate chain\\n 0 s:CN = %s\\n   i:CN = R3\\n   v:NotBefore: x\\n' "$5"
+          printf -- '-----BEGIN CERTIFICATE-----\\nMIIB\\n-----END CERTIFICATE-----\\nVerify return code: 21 (x)\\n'
+          echo "args: $*" ;;
+x509) cat >/dev/null; printf 'subject=CN = acme.example\\nissuer=CN = R3\\nnotBefore=Dec  1 12:00:00 2026 GMT\\n'
+      printf 'notAfter=Mar  1 12:00:00 2027 GMT\\nX509v3 Subject Alternative Name: \\n    DNS:acme.example\\n';;
+esac
+"""
+
+
+@posix_sh
+@pytest.mark.parametrize("version, handshakes", [("OpenSSL 3.0.13 30 Jan 2024", 1), ("OpenSSL 1.0.2k-fips", 0)])
+def test_the_handshake_script_runs_only_with_openssl_1_1_1_or_later(tmp_path, version, handshakes):
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    (binaries / "openssl").write_text(FAKE_OPENSSL)
+    (binaries / "openssl").chmod(0o755)
+    script = TLS_HANDSHAKES.render(targets="acme.example|127.0.0.1|443", marker="@@m").text
+    out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=30, env={
+        "PATH": f"{binaries}:{os.environ.get('PATH', '/usr/bin:/bin')}", "HOME": str(tmp_path),
+        "OPENSSL_VERSION": version}).stdout
+    report = certificates.parse(out, "@@m")
+    assert report.openssl == version and report.clock is not None
+    assert len(report.handshakes) == handshakes and "args:" not in out and "BEGIN CERTIFICATE" not in out
+    if handshakes:
+        shake = report.handshakes["acme.example|127.0.0.1|443"]
+        assert shake.rc == 0 and shake.chain == [["CN = acme.example", "CN = R3"]] and shake.verify == "21 (x)"
+        assert shake.names == ["acme.example"] and shake.not_after == "Mar  1 12:00:00 2027 GMT"
+    assert list(tmp_path.iterdir()) == [binaries]   # nothing written in HOME: no ~/.rnd

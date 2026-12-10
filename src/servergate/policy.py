@@ -1,5 +1,6 @@
 """What servergate refuses. Every rule that decides whether a host, a path or a docroot may be used lives here:
-the readable roots, the log files the configuration declares outside them or an application writes next to a
+the readable roots (those of the hosting panels included), the files an include line of the web server configuration
+leads to, the log files the configuration declares outside them or an application writes next to a
 docroot, the per-directory PHP settings files that php_effective reads in a docroot, the files node_apps and
 node_lockfiles read in an application root or a PM2 home, the WordPress, uploads and Composer paths under a
 docroot, the directories drift compares, and the systemd units whose journal may be read.
@@ -25,6 +26,12 @@ from servergate.output import NotFound, Refused
 DEFAULT_ROOTS = ("/etc/nginx/", "/etc/apache2/", "/etc/httpd/", "/etc/php/", "/etc/php.d/", "/etc/php-fpm.d/",
                  "/var/log/")
 DEFAULT_FILES = ("/etc/php.ini", "/etc/php-fpm.conf")
+# Where Plesk and cPanel keep the web server and PHP configuration: Plesk in the `conf` and `etc` directories of each
+# domain under /var/www/vhosts/system, never the domain's own directory, which holds the site, and its PHP builds in
+# /opt/plesk/php; cPanel's EasyApache 4 its PHP builds in /opt/cpanel. A `*` stands for one path component: a domain,
+# a PHP version. They match nothing on a host without the panel.
+PANEL_ROOTS = ("/var/www/vhosts/system/*/conf/", "/var/www/vhosts/system/*/etc/", "/opt/plesk/php/*/etc/",
+               "/opt/cpanel/ea-php*/root/etc/")
 
 # Files refused by name wherever they live, even under a readable root.
 SECRET_FILE = re.compile(
@@ -84,17 +91,35 @@ def usable_hosts(config: Config, inventory: Inventory) -> list[str]:
 # -- paths ---------------------------------------------------------------------------------------------------
 
 def readable_roots(config: Config) -> tuple[str, ...]:
-    return DEFAULT_ROOTS + config.extra_roots
+    return DEFAULT_ROOTS + PANEL_ROOTS + config.extra_roots
 
 
 def is_secret_file(path: str) -> bool:
     return bool(SECRET_FILE.search(path))
 
 
+def root_pattern(root: str) -> re.Pattern[str]:
+    """A readable root as a regular expression of the paths under it, the root itself included. A `*` stands for one
+    path component, or for the rest of one (`ea-php*`), never a `/`, `.` or `..`; anything else is literal."""
+    parts = []
+    for part in root.strip("/").split("/"):
+        if part == "*":
+            parts.append(r"(?!\.\.?(?:/|$))[^/]+")
+        else:
+            parts.append("[^/]*".join(re.escape(piece) for piece in part.split("*")))
+    return re.compile("/" + "/".join(parts) + "(?:/|$)")
+
+
+def under_root(real: str, root: str) -> bool:
+    """`real`, a path resolved on the host, is the directory `root` or lies under it."""
+    if "*" in root:
+        return root_pattern(root).match(real) is not None
+    return real.startswith(root) or real + "/" == root
+
+
 def path_readable(config: Config, real: str) -> bool:
     """`real` is a path already resolved on the target (no '..', no symlink)."""
-    return real in DEFAULT_FILES or any(real.startswith(root) or real + "/" == root
-                                        for root in readable_roots(config))
+    return real in DEFAULT_FILES or any(under_root(real, root) for root in readable_roots(config))
 
 
 def check_readable(config: Config, asked: str, real: str, declared: Iterable[tuple[str, str]] = ()) -> None:
@@ -109,6 +134,19 @@ def check_readable(config: Config, asked: str, real: str, declared: Iterable[tup
         raise Refused(f"{asked!r} is outside the readable roots ({allowed}) and is not a log file that the web "
                       "server or PHP configuration, a systemd unit of a Node.js application or a PM2 dump declares, "
                       "or that an application writes next to a docroot")
+
+
+# -- files an include line of the web server configuration names --------------------------------------------------
+
+def check_included_file(config: Config, match: str, real: str) -> None:
+    """Raise Refused unless `real`, where a file that an nginx `include` or Apache `Include` line matches resolves on
+    the host, may be read with the configuration: under a readable root, and no secrets file by name. A target
+    outside the roots stays named, never read."""
+    if is_secret_file(real):
+        raise Refused(f"{match} is a secrets file by name; it is never read")
+    if not path_readable(config, real):
+        where = "" if real == match else f" resolves to {real}, which"
+        raise Refused(f"{match}{where} is outside the readable roots")
 
 
 # -- declared log files --------------------------------------------------------------------------------------

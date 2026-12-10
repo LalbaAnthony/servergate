@@ -19,7 +19,7 @@ from typing import Iterable
 
 from servergate import confparse, logsource, nodeconfig, policy, systemd, webconfig
 from servergate.nodeconfig import File, Wanted
-from servergate.output import Failed, Refused
+from servergate.output import TRUNCATED_PREFIX, Failed, Refused
 from servergate.script import Script
 from servergate.ssh import new_marker
 from servergate.tools.active_lines import active_lines
@@ -27,19 +27,29 @@ from servergate.tools.registry import Context
 
 # -- the web server and PHP configuration --------------------------------------------------------------------------
 
-# Files shared with tools/web_server.py and tools/php.py, which read them one family at a time.
+# Files shared with tools/web_server.py and tools/php.py, which read them one family at a time. The other files of
+# nginx and Apache are reached through their include lines (follow_includes): Debian's snippets, Plesk's vhosts.
 NGINX_FILES = "/etc/nginx/nginx.conf /etc/nginx/conf.d/*.conf /etc/nginx/sites-enabled/*"
 NO_NGINX = "no readable nginx configuration under /etc/nginx on this host"
+# cPanel's Apache keeps its main file, with every virtual host, in /etc/apache2/conf.
 APACHE_FILES = ("/etc/apache2/apache2.conf /etc/apache2/ports.conf /etc/apache2/conf-enabled/*.conf "
-                "/etc/apache2/sites-enabled/*.conf /etc/httpd/conf/httpd.conf /etc/httpd/conf.d/*.conf")
+                "/etc/apache2/sites-enabled/*.conf /etc/httpd/conf/httpd.conf /etc/httpd/conf.d/*.conf "
+                "/etc/apache2/conf/httpd.conf")
 NO_APACHE = "no readable Apache configuration under /etc/apache2 or /etc/httpd on this host"
 APACHE_MODULES = ("for d in /etc/apache2/mods-enabled /etc/httpd/conf.modules.d; do "
                   "[ -d \"$d\" ] && echo \"# modules in $d: $(ls \"$d\" | tr '\\n' ' ')\"; done; ")
+# The PHP builds of Plesk (/opt/plesk/php/<version>/etc) and cPanel (/opt/cpanel/ea-php<version>/root/etc): one
+# php.ini and php.d per version, which the command line and PHP-FPM of that version share.
+PANEL_PHP_INI = ("/opt/plesk/php/*/etc/php.ini /opt/plesk/php/*/etc/php.d/*.ini "
+                 "/opt/cpanel/ea-php*/root/etc/php.ini /opt/cpanel/ea-php*/root/etc/php.d/*.ini")
+PANEL_PHP_FPM = ("/opt/plesk/php/*/etc/php-fpm.conf /opt/plesk/php/*/etc/php-fpm.d/*.conf "
+                 "/opt/cpanel/ea-php*/root/etc/php-fpm.conf /opt/cpanel/ea-php*/root/etc/php-fpm.d/*.conf")
 PHP_INI_FILES = {
-    "cli": "/etc/php/*/cli/php.ini /etc/php/*/cli/conf.d/*.ini /etc/php.ini /etc/php.d/*.ini",
+    "cli": "/etc/php/*/cli/php.ini /etc/php/*/cli/conf.d/*.ini /etc/php.ini /etc/php.d/*.ini " + PANEL_PHP_INI,
     "apache": "/etc/php/*/apache2/php.ini /etc/php/*/apache2/conf.d/*.ini /etc/php.ini /etc/php.d/*.ini",
     "fpm": ("/etc/php/*/fpm/php.ini /etc/php/*/fpm/conf.d/*.ini /etc/php/*/fpm/php-fpm.conf "
-            "/etc/php/*/fpm/pool.d/*.conf /etc/php.ini /etc/php.d/*.ini /etc/php-fpm.conf /etc/php-fpm.d/*.conf"),
+            "/etc/php/*/fpm/pool.d/*.conf /etc/php.ini /etc/php.d/*.ini /etc/php-fpm.conf /etc/php-fpm.d/*.conf "
+            + PANEL_PHP_INI + " " + PANEL_PHP_FPM),
 }
 # The files of the SAPIs a website runs under, without repeats.
 PHP_SITE_FILES = " ".join(dict.fromkeys(f"{PHP_INI_FILES['fpm']} {PHP_INI_FILES['apache']}".split()))
@@ -53,9 +63,11 @@ CONFIGURATION = Script(
 
 
 def web_configuration(ctx: Context, host: str) -> webconfig.Configuration:
-    """The sites, pools and declared logs of the nginx, Apache, PHP ini and PHP-FPM files. A failed read raises
-    Failed."""
-    return webconfig.parse(ctx.ssh.read(host, CONFIGURATION.render()))
+    """The sites, pools and declared logs of the nginx, Apache, PHP ini and PHP-FPM files, and of the files their
+    include lines lead to under the readable roots. A failed read of the configuration raises Failed; one of its
+    includes is said in the reply."""
+    text = ctx.ssh.read(host, CONFIGURATION.render())
+    return webconfig.parse(text, follow_includes(ctx, host, text))
 
 
 def web_configuration_if_readable(ctx: Context, host: str) -> webconfig.Configuration | None:
@@ -64,6 +76,201 @@ def web_configuration_if_readable(ctx: Context, host: str) -> webconfig.Configur
         return web_configuration(ctx, host)
     except Failed:
         return None
+
+
+# -- the files the include lines of nginx and Apache lead to ---------------------------------------------------------
+
+# Two connections per level of include: the patterns are expanded and each file found resolved on the host
+# (INCLUDE_MATCHES), policy.check_included_file accepts or refuses each resolved file, then the accepted ones are read
+# (INCLUDED_LINES). A pattern is a value of a configuration line, quoted by Script.render: its unquoted expansion in
+# `for p in $g` is a glob, never a command; IFS holds a line break only, so a space does not split it.
+MAX_INCLUDE_MATCHES = 200   # files looked at for one pattern
+MAX_INCLUDE_FILES = 500     # files read for one level of include
+INCLUDE_MATCHES = Script(
+    "printf '%s\\n' {patterns} | while IFS= read -r g; do IFS='\n'; "
+    f"printf '%s pattern %s{confparse.SEAL}\\n' {{marker}} \"$g\"; n=0; "
+    "for p in $g; do [ -e \"$p\" ] || continue; n=$((n+1)); "
+    f"if [ \"$n\" -gt {MAX_INCLUDE_MATCHES} ]; then printf '%s more{confparse.SEAL}\\n' {{marker}}; break; fi; "
+    f"printf '%s match %s{confparse.SEAL}\\n' {{marker}} \"$p\"; "
+    f"printf '%s{confparse.SEAL}\\n' \"$(readlink -f -- \"$p\")\"; done; done; true")
+# The active lines of each accepted file, as active_lines prints them: file:line:content.
+INCLUDED_LINES = Script(
+    "printf '%s\\n' {paths} | while IFS= read -r f; do "
+    "if [ ! -f \"$f\" ]; then printf '%s other %s\\n' {marker} \"$f\"; "
+    "elif [ ! -r \"$f\" ]; then printf '%s unreadable %s\\n' {marker} \"$f\"; "
+    "else grep -H -n -v -E '^[[:space:]]*(;|#|$)' -- \"$f\"; fi; done; true")
+# The globs the configuration read reads itself: an include line that names one of them adds nothing.
+FIRST_READ = frozenset([*NGINX_FILES.split(), *APACHE_FILES.split()])
+
+
+@dataclass
+class Matches:
+    """What INCLUDE_MATCHES found for one pattern."""
+
+    found: list[tuple[str, str]] = field(default_factory=list)   # (path the glob expands to, where it resolves)
+    masked: int = 0                                              # paths that redaction masked: not read
+    more: bool = False                                           # more than MAX_INCLUDE_MATCHES paths
+
+
+def follow_includes(ctx: Context, host: str, text: str) -> webconfig.Included:
+    """The files that the include lines of the configuration read `text` lead to, level by level, at most
+    webconfig.MAX_INCLUDE_DEPTH levels: each pattern expanded and resolved on the host, each resolved file checked by
+    policy.check_included_file, the accepted ones read. A failed read stops there and is said."""
+    first = webconfig.first_lines(text)
+    root = webconfig.apache_server_root(first["apache"])
+    read_first = {line.file for lines in first.values() for line in lines}
+    included = webconfig.Included(covered=FIRST_READ)
+    pending = {pattern: server for server, lines in first.items()
+               for pattern in webconfig.include_patterns(server, lines, root)}
+    for _ in range(webconfig.MAX_INCLUDE_DEPTH):
+        asked = {pattern: server for pattern, server in pending.items()
+                 if pattern not in FIRST_READ and pattern not in included.patterns and pattern not in included.unfollowed}
+        if not asked:
+            return included
+        new = follow_level(ctx, host, asked, read_first, included)
+        if new is None:
+            return included
+        pending = {pattern: server for path, server in new.items()
+                   for pattern in webconfig.include_patterns(server, included.lines[path], root)}
+    for pattern in pending:
+        if pattern not in FIRST_READ and pattern not in included.patterns:
+            included.unfollowed.setdefault(pattern, f"more than {webconfig.MAX_INCLUDE_DEPTH} levels of include")
+    return included
+
+
+def follow_level(ctx: Context, host: str, asked: dict[str, str], read_first: set[str],
+                 included: webconfig.Included) -> dict[str, str] | None:
+    """One level of include: expand and resolve `asked` (pattern -> server), check, read. Records what each pattern
+    led to in `included` and returns the files read for the first time, with their server; None when a read failed."""
+    marker = new_marker()
+    try:
+        text = ctx.ssh.read(host, INCLUDE_MATCHES.render(patterns="\n".join(asked), marker=marker))
+    except Failed as failure:
+        include_failure(included, asked, "the include lines could not be expanded", failure)
+        return None
+    found = parse_include_matches(text, marker, list(asked))
+    candidates: dict[str, tuple[list[str], list[str], int]] = {}
+    wanted: dict[str, str] = {}
+    for pattern, server in asked.items():
+        matches = found.get(pattern)
+        if matches is None:
+            included.unfollowed[pattern] = "the host did not answer for it"
+            continue
+        files, notes, covered = [], [], 0
+        for match, real in matches.found:
+            if match in read_first:
+                covered += 1
+                continue
+            try:
+                policy.check_included_file(ctx.config, match, real)
+            except Refused as refusal:
+                notes.append(refusal.message)
+                continue
+            if ":" in real:
+                notes.append(f"{real}: a ':' in its path, not read")
+            elif real not in included.lines and real not in wanted and len(wanted) >= MAX_INCLUDE_FILES:
+                notes.append(f"{real}: more than {MAX_INCLUDE_FILES} include files at this level, not read")
+            else:
+                files.append(real)
+                if real not in included.lines:
+                    wanted.setdefault(real, server)
+        if matches.masked:
+            notes.append(f"{matches.masked} file(s) whose path the redaction masked, not read")
+        if matches.more:
+            notes.append(f"more than {MAX_INCLUDE_MATCHES} files match it, the others were not looked at")
+        if not matches.found and not matches.masked:
+            notes.append(f"no file matches {pattern}")
+        candidates[pattern] = (files, notes, covered)
+    read, others = read_included(ctx, host, list(wanted), included)
+    if read is None:
+        failed = included.notes[-1]
+        for pattern, (_, notes, covered) in candidates.items():
+            included.patterns[pattern] = webconfig.IncludeRead((), (*notes, failed), covered)
+        return None
+    included.lines.update(read)
+    for pattern, (files, notes, covered) in candidates.items():
+        kept = [path for path in dict.fromkeys(files) if path in included.lines]
+        notes += [others[path] for path in dict.fromkeys(files) if path in others]
+        included.patterns[pattern] = webconfig.IncludeRead(tuple(kept), tuple(notes), covered)
+    return {path: server for path, server in wanted.items() if path in read}
+
+
+def read_included(ctx: Context, host: str, paths: list[str],
+                  included: webconfig.Included) -> tuple[dict[str, list[confparse.Line]] | None, dict[str, str]]:
+    """The active lines of each file of `paths`, and why the others were not read; None when the read failed, which
+    `included` notes."""
+    if not paths:
+        return {}, {}
+    marker = new_marker()
+    try:
+        text = ctx.ssh.read(host, INCLUDED_LINES.render(paths="\n".join(paths), marker=marker))
+    except Failed as failure:
+        include_failure(included, {}, "the include files could not be read", failure)
+        return None, {}
+    others: dict[str, str] = {}
+    raws: list[str] = []
+    for raw in text.splitlines():
+        if raw.startswith(marker + " other "):
+            path = raw[len(marker) + len(" other "):]
+            others[path] = f"{path} is not a regular file, not read"
+        elif raw.startswith(marker + " unreadable "):
+            path = raw[len(marker) + len(" unreadable "):]
+            others[path] = f"{path} cannot be read by the login user"
+        elif raw.startswith(TRUNCATED_PREFIX):
+            included.notes.append("the include files were longer than the read limit: their last lines are missing")
+        else:
+            raws.append(raw)
+    lines, _ = confparse.config_lines(raws)
+    read: dict[str, list[confparse.Line]] = {path: [] for path in paths if path not in others}
+    for line in lines:
+        if line.file in read:
+            read[line.file].append(line)
+    return read, others
+
+
+def include_failure(included: webconfig.Included, asked: dict[str, str], what: str, failure: Failed) -> None:
+    """Note a failed read of the include files: the patterns of `asked` are not followed."""
+    reason = f"{what}: " + " ".join(str(failure).splitlines()[:2])
+    included.notes.append(reason)
+    for pattern in asked:
+        included.unfollowed[pattern] = reason
+
+
+def parse_include_matches(text: str, marker: str, asked: list[str]) -> dict[str, Matches]:
+    """The output of INCLUDE_MATCHES, by pattern: each path the glob expands to, with the one absolute line after it.
+    A line that lost its seal was masked by redaction: a path it names is counted, never read. A pattern whose marker
+    line was masked is left out; a second answer for a pattern, or one for a pattern not asked, is ignored."""
+    found: dict[str, Matches] = {}
+    pattern: str | None = None
+    match: str | None = None
+    for raw in text.split("\n"):
+        if not raw:
+            continue
+        line, sealed = confparse.unseal(raw)
+        if not sealed:
+            if raw.startswith(marker + " pattern "):
+                pattern = None
+            elif pattern is not None and (match is not None or raw.startswith(marker + " match ")):
+                found[pattern].masked += 1
+            match = None
+            continue
+        if line.startswith(marker + " pattern "):
+            name = line[len(marker) + len(" pattern "):]
+            pattern = name if name in asked and name not in found else None
+            if pattern is not None:
+                found[pattern] = Matches()
+            match = None
+        elif pattern is None:
+            continue
+        elif line == marker + " more":
+            found[pattern].more = True
+        elif line.startswith(marker + " match "):
+            match = line[len(marker) + len(" match "):]
+        elif match is not None:
+            if line.startswith("/"):
+                found[pattern].found.append((match, line))
+            match = None
+    return found
 
 
 # -- the Node.js applications: systemd units and PM2 homes ---------------------------------------------------------

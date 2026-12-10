@@ -3,7 +3,7 @@ import pytest
 
 from conftest import NODE_CONFIGURATION
 
-from servergate import passenger, webconfig
+from servergate import confparse, passenger, webconfig
 
 
 def acme(site_configuration):
@@ -20,7 +20,7 @@ def test_an_nginx_site_is_joined_to_its_pool(site_configuration):
     assert site.access_logs == ["/var/log/nginx/acme.access.log"]
     assert site.error_logs == ["/var/log/nginx/acme.error.log"]
     assert site.certificates == ["/etc/letsencrypt/live/acme.example/fullchain.pem"]
-    assert site.includes == ["snippets/fastcgi-php.conf"]
+    assert [include.written for include in site.includes] == ["snippets/fastcgi-php.conf"]
     assert (handler.target, handler.where) == ("unix:/var/run/php/php8.3-fpm-acme.sock", r"location ~ \.php$")
     assert (handler.pool.name, handler.pool.version) == ("acme", "8.3")
     assert [(s.name, s.value, s.admin) for s in site.php] == [("upload_max_filesize", "64M", False),
@@ -193,7 +193,7 @@ def test_path_sections_are_left_out_and_said():
                                     "/etc/php/8.3/fpm/php.ini:9:[PATH=/var/www/acme]\n"
                                     "/etc/php/8.3/fpm/php.ini:10:memory_limit = 1G\n"
                                     "/etc/php/8.3/fpm/php.ini:11:[PHP]\n/etc/php/8.3/fpm/php.ini:12:precision = 14\n")
-    layer = webconfig.ini_layer(configuration, "/etc/php/8.3/fpm/")
+    layer = webconfig.ini_layer(configuration, webconfig.php_build("/etc/php/8.3/fpm/"))
     assert [setting.value for setting in layer.settings] == ["128M", "14"]
     assert layer.notes == ("/etc/php/8.3/fpm/php.ini:9: [PATH=/var/www/acme] section not evaluated",)
 
@@ -360,3 +360,161 @@ def test_an_nginx_passenger_log_file_is_declared():
                                              ("http://127.0.0.1:3000/", False)])
 def test_fastcgi_target(target, fastcgi):
     assert webconfig.fastcgi_target(target) is fastcgi
+
+
+# -- include lines followed ------------------------------------------------------------------------------------------
+
+def lines(*raws):
+    return confparse.config_lines(raws)[0]
+
+
+SNIPPET = "/etc/nginx/snippets/fastcgi-php.conf"
+
+
+def test_the_lines_of_an_nginx_include_count_in_the_block_that_includes_it(site_configuration):
+    text = site_configuration.replace("        fastcgi_pass unix:/var/run/php/php8.3-fpm-acme.sock;\n", "")
+    assert not webconfig.parse(text).find("acme.example")[0].handlers
+    configuration = webconfig.parse(text, webconfig.Included(
+        {SNIPPET: webconfig.IncludeRead((SNIPPET,))},
+        {SNIPPET: lines(f"{SNIPPET}:2:fastcgi_pass unix:/var/run/php/php8.3-fpm-acme.sock;")},
+        frozenset({"/etc/nginx/sites-enabled/*"})))
+    site = configuration.find("acme.example")[0]
+    handler, = site.handlers
+    assert handler.source == f"{SNIPPET}:2" and handler.where == r"location ~ \.php$" and handler.pool.name == "acme"
+    assert site.includes == [webconfig.Include("snippets/fastcgi-php.conf", "/etc/nginx/sites-enabled/acme:10",
+                                               (SNIPPET,))]
+    assert configuration.includes == []   # nginx.conf includes sites-enabled/*: read with the configuration itself
+
+
+def test_a_server_block_reached_through_two_levels_of_include_is_a_site():
+    """Plesk: conf.d/zz010_psa_nginx.conf includes plesk.conf.d/vhosts/*.conf, links to each domain's nginx.conf,
+    which includes the domain's vhost_nginx.conf."""
+    conf = "/var/www/vhosts/system/acme.example/conf"
+    text = ("@@ nginx\n/etc/nginx/nginx.conf:1:http {\n/etc/nginx/nginx.conf:2:include /etc/nginx/conf.d/*.conf;\n"
+            "/etc/nginx/nginx.conf:3:}\n/etc/nginx/conf.d/zz010_psa_nginx.conf:1:include "
+            "/etc/nginx/plesk.conf.d/vhosts/*.conf;\n")
+    configuration = webconfig.parse(text, webconfig.Included(
+        {"/etc/nginx/plesk.conf.d/vhosts/*.conf": webconfig.IncludeRead((f"{conf}/nginx.conf",)),
+         f"{conf}/vhost_nginx.conf": webconfig.IncludeRead((f"{conf}/vhost_nginx.conf",))},
+        {f"{conf}/nginx.conf": lines(f"{conf}/nginx.conf:1:server {{", f"{conf}/nginx.conf:2:listen 203.0.113.5:443 ssl;",
+                                     f"{conf}/nginx.conf:3:server_name acme.example;",
+                                     f"{conf}/nginx.conf:4:include \"{conf}/vhost_nginx.conf\";",
+                                     f"{conf}/nginx.conf:5:location ~ \\.php(/.*)?$ {{",
+                                     f"{conf}/nginx.conf:6:fastcgi_pass \"unix:///var/www/vhosts/system/acme.example/"
+                                     "php-fpm.sock\";", f"{conf}/nginx.conf:7:}}", f"{conf}/nginx.conf:8:}}"),
+         f"{conf}/vhost_nginx.conf": lines(f"{conf}/vhost_nginx.conf:1:client_max_body_size 128m;",
+                                           f"{conf}/vhost_nginx.conf:2:error_log /var/log/acme-extra.log;")},
+        frozenset({"/etc/nginx/conf.d/*.conf"})))
+    site, = configuration.sites
+    assert site.source == f"{conf}/nginx.conf:1" and site.listen == ["203.0.113.5:443 ssl"]
+    assert site.error_logs == ["/var/log/acme-extra.log"]
+    assert site.handlers[0].target == "unix:///var/www/vhosts/system/acme.example/php-fpm.sock"
+    assert configuration.includes == []
+    assert [include.describe() for include in site.includes] == [
+        f"include: {conf}/vhost_nginx.conf -> {conf}/vhost_nginx.conf"]
+
+
+def test_a_loop_and_a_depth_beyond_the_bound_are_said():
+    loop = "/etc/nginx/loop.conf"
+    configuration = webconfig.parse(
+        f"@@ nginx\n/etc/nginx/nginx.conf:1:include {loop};\n",
+        webconfig.Included({loop: webconfig.IncludeRead((loop,))},
+                           {loop: lines(f"{loop}:1:include {loop};", f"{loop}:2:worker_connections 10;")}))
+    assert configuration.include_notes == [f"include loop: {loop}:1 leads back to {loop}, not read again there"]
+    deep = {f"/etc/nginx/{n}.conf": webconfig.IncludeRead((f"/etc/nginx/{n}.conf",)) for n in range(6)}
+    files = {f"/etc/nginx/{n}.conf": lines(f"/etc/nginx/{n}.conf:1:include /etc/nginx/{n + 1}.conf;")
+             for n in range(6)}
+    configuration = webconfig.parse("@@ nginx\n/etc/nginx/nginx.conf:1:include /etc/nginx/0.conf;\n",
+                                    webconfig.Included(deep, files))
+    assert configuration.include_notes == [
+        f"/etc/nginx/3.conf:1: more than {webconfig.MAX_INCLUDE_DEPTH} levels of include, /etc/nginx/4.conf not "
+        "read there"]
+
+
+def test_an_include_not_followed_says_why():
+    text = ("@@ nginx\n/etc/nginx/nginx.conf:1:http {\n/etc/nginx/nginx.conf:2:include /home/deploy/sites/*.conf;\n"
+            "/etc/nginx/nginx.conf:3:include $prefix/x.conf;\n/etc/nginx/nginx.conf:4:include /etc/nginx/a.conf;\n"
+            "/etc/nginx/nginx.conf:5:}\n")
+    configuration = webconfig.parse(text, webconfig.Included(
+        {"/home/deploy/sites/*.conf": webconfig.IncludeRead((), (
+            "/home/deploy/sites/a.conf is outside the readable roots",))},
+        unfollowed={"/etc/nginx/a.conf": "the include lines could not be expanded: exit 255"},
+        notes=["the include lines could not be expanded: exit 255"]))
+    assert [include.describe() for include in configuration.includes] == [
+        "include, not read: /home/deploy/sites/*.conf (/home/deploy/sites/a.conf is outside the readable roots)",
+        "include, not read: $prefix/x.conf (written with a variable)",
+        "include, not read: /etc/nginx/a.conf (the include lines could not be expanded: exit 255)"]
+    out = webconfig.describe_sites(configuration)
+    assert ("include lines outside the sites, not read in full: sites or logs they declare are missing above:\n"
+            "  /etc/nginx/nginx.conf:2: include, not read: /home/deploy/sites/*.conf (") in out
+    assert "\nthe include lines could not be expanded: exit 255\n" in out
+    assert webconfig.parse(text).includes == []   # without following, nothing is said about them
+
+
+def test_an_apache_include_in_a_virtual_host_is_read_from_the_server_root():
+    text = ("@@ apache\n/etc/httpd/conf/httpd.conf:1:ServerRoot \"/etc/httpd\"\n"
+            "/etc/httpd/conf/httpd.conf:2:<VirtualHost *:443>\n/etc/httpd/conf/httpd.conf:3:ServerName shop.acme.example\n"
+            "/etc/httpd/conf/httpd.conf:4:Include 'conf/ssl/*.conf'\n/etc/httpd/conf/httpd.conf:5:</VirtualHost>\n"
+            "/etc/httpd/conf/httpd.conf:6:IncludeOptional conf.d/extra/*.conf\n")
+    assert webconfig.apache_server_root(webconfig.first_lines(text)["apache"]) == "/etc/httpd"
+    ssl = "/etc/httpd/conf/ssl/shop.conf"
+    configuration = webconfig.parse(text, webconfig.Included(
+        {"/etc/httpd/conf/ssl/*.conf": webconfig.IncludeRead((ssl,)),
+         "/etc/httpd/conf.d/extra/*.conf": webconfig.IncludeRead((), ("no file matches /etc/httpd/conf.d/extra/*.conf",))},
+        {ssl: lines(f"{ssl}:1:SSLEngine on", f"{ssl}:2:SSLCertificateFile /etc/pki/tls/certs/shop.crt",
+                    f"{ssl}:3:ErrorLog logs/shop-ssl.log")}))
+    site, = configuration.sites
+    assert site.tls and site.certificates == ["/etc/pki/tls/certs/shop.crt"] and site.error_logs == ["logs/shop-ssl.log"]
+    assert configuration.includes[0].note == "no file matches /etc/httpd/conf.d/extra/*.conf"
+
+
+@pytest.mark.parametrize("server, written, root, expected", [
+    ("nginx", "snippets/fastcgi-php.conf", "/etc/apache2", "/etc/nginx/snippets/fastcgi-php.conf"),
+    ("nginx", '"/etc/nginx//a/../b.conf"', "/etc/apache2", "/etc/nginx/b.conf"),
+    ("apache", "sites-enabled/*.conf", "/etc/apache2", "/etc/apache2/sites-enabled/*.conf"),
+    ("apache", "conf.d/*.conf", "/etc/httpd", "/etc/httpd/conf.d/*.conf"),
+    ("apache", "//etc/apache2/x", "/etc/apache2", "/etc/apache2/x"),
+    ("apache", "${APACHE_ROOT}/x", "/etc/apache2", None), ("nginx", '""', "/etc/apache2", None),
+])
+def test_the_absolute_pattern_of_an_include_line(server, written, root, expected):
+    assert webconfig.include_pattern(server, written, root)[0] == expected
+
+
+@pytest.mark.parametrize("file, version, ini, scan", [
+    ("/etc/php/8.3/fpm/pool.d/www.conf", "8.3", "/etc/php/8.3/fpm/php.ini", "/etc/php/8.3/fpm/conf.d/"),
+    ("/opt/plesk/php/8.3/etc/php-fpm.d/acme.example.conf", "8.3", "/opt/plesk/php/8.3/etc/php.ini",
+     "/opt/plesk/php/8.3/etc/php.d/"),
+    ("/opt/cpanel/ea-php82/root/etc/php-fpm.d/acme.conf", "8.2", "/opt/cpanel/ea-php82/root/etc/php.ini",
+     "/opt/cpanel/ea-php82/root/etc/php.d/"),
+    ("/etc/php-fpm.d/www.conf", None, "/etc/php.ini", "/etc/php.d/"),
+])
+def test_the_php_build_of_a_file(file, version, ini, scan):
+    assert webconfig.php_build(file) == webconfig.PhpBuild(version, ini, scan)
+
+
+def test_a_plesk_pool_gives_its_version_and_ini_files():
+    pool = "/opt/plesk/php/8.3/etc/php-fpm.d/acme.example.conf"
+    configuration = webconfig.parse(
+        "@@ nginx\n/etc/nginx/conf.d/acme.conf:1:server { listen 443 ssl; server_name acme.example; root /srv/acme; "
+        "location ~ \\.php$ { fastcgi_pass \"unix:///var/www/vhosts/system/acme.example/php-fpm.sock\"; } }\n"
+        "@@ php\n/opt/plesk/php/8.3/etc/php.ini:1:memory_limit = 128M\n/opt/plesk/php/8.3/etc/php.d/opcache.ini:1:"
+        f"opcache.enable = 1\n{pool}:1:[acme.example]\n{pool}:2:listen = /var/www/vhosts/system/acme.example/"
+        f"php-fpm.sock\n{pool}:3:php_admin_value[memory_limit] = 512M\n")
+    site, = configuration.find("acme.example")
+    handler = site.handlers[0]
+    assert site.tls is False and handler.pool.name == "acme.example" and handler.pool.version == "8.3"
+    layers = webconfig.php_layers(configuration, site, handler)
+    assert layers[0].title == ("ini files: /opt/plesk/php/8.3/etc/php.ini, then 1 file(s) of "
+                               "/opt/plesk/php/8.3/etc/php.d/ in name order")
+    assert [setting.value for layer in layers for setting in layer.settings if setting.name == "memory_limit"] == [
+        "128M", "512M"]
+
+
+def test_ssl_on_and_sslengine_make_a_site_listen_with_tls():
+    configuration = webconfig.parse("@@ nginx\n/etc/nginx/conf.d/a.conf:1:server { listen 8443; ssl on; "
+                                    "server_name a.acme.example; }\n")
+    assert configuration.sites[0].tls
+    configuration = webconfig.parse("@@ apache\n/etc/apache2/sites-enabled/a.conf:1:<VirtualHost *:443>\n"
+                                    "/etc/apache2/sites-enabled/a.conf:2:SSLEngine On\n"
+                                    "/etc/apache2/sites-enabled/a.conf:3:</VirtualHost>\n")
+    assert configuration.sites[0].tls

@@ -3,7 +3,7 @@ files that the configuration declares outside the roots."""
 import shlex
 
 import pytest
-from conftest import NODE_CONFIGURATION, NODE_FILES
+from conftest import INCLUDE_MATCHES_TEXT, NODE_CONFIGURATION, NODE_FILES
 
 from servergate.tools.declared import CONFIGURATION, LOG_SOURCES
 
@@ -120,9 +120,10 @@ def test_a_log_declared_outside_the_roots_is_read_with_its_rotations(tools, host
     host.files[f"{SHARED}/{name}"] = "PHP Fatal error: boom\n"
     assert tools.read_config_or_log("acme-prod", f"{SHARED}/{name}") == "PHP Fatal error: boom\n"
     assert host.calls[:2] == [f"readlink -f -- {SHARED}/{name}", CONFIGURATION.render().text]
-    # ssh.RESOLVE_ALL of the directories that declare a log of that name: the site's, the PHP-FPM pool's, then the
-    # directories where a docroot presumes a *.log
-    assert shlex.split(host.calls[2])[2].split("\n") == [SHARED, "/var/log/php", *PRESUMED]
+    # then the include line of the configuration (declared.INCLUDE_MATCHES), and ssh.RESOLVE_ALL of the directories
+    # that declare a log of that name: the site's, the PHP-FPM pool's, then those where a docroot presumes a *.log
+    assert INCLUDE_MATCHES_TEXT.fullmatch(host.calls[2])
+    assert shlex.split(host.calls[3])[2].split("\n") == [SHARED, "/var/log/php", *PRESUMED]
     assert host.calls[-1].endswith(f"tail -n 200 -- {SHARED}/{name}") or host.calls[-1].endswith("| tail -n 200")
 
 
@@ -135,11 +136,12 @@ def test_the_directories_of_the_logs_declared_under_a_name_are_resolved_in_one_c
         "/var/www/legacy/logs/error.log;\n/etc/nginx/sites-enabled/legacy:3:"))
     host.files["/var/www/legacy/logs/error.log"] = "legacy boom\n"
     assert tools.read_config_or_log("acme-prod", "/var/www/legacy/logs/error.log") == "legacy boom\n"
-    assert len(host.calls) == 4
+    assert len(host.calls) == 5
     assert host.calls[:2] == ["readlink -f -- /var/www/legacy/logs/error.log", CONFIGURATION.render().text]
-    assert set(shlex.split(host.calls[2])[2].split("\n")) == {"/var/www/acme/shared/logs", "/var/www/legacy/logs",
+    assert INCLUDE_MATCHES_TEXT.fullmatch(host.calls[2])
+    assert set(shlex.split(host.calls[3])[2].split("\n")) == {"/var/www/acme/shared/logs", "/var/www/legacy/logs",
                                                               *PRESUMED}
-    assert host.calls[3] == "tail -n 200 -- /var/www/legacy/logs/error.log"
+    assert host.calls[4] == "tail -n 200 -- /var/www/legacy/logs/error.log"
 
 
 def test_a_declared_directory_is_compared_once_resolved(tools, host, site_configuration):

@@ -3,9 +3,10 @@
 Every test runs with an empty home directory (no ~/.ssh/config) and fails if it starts a real ssh, scp, sftp or
 rsync. The `host` fixture adds the aliases of ALIASES to that home and answers every `ssh` with FakeHost; the tools
 receive it as their runner, and the command line reaches it through `subprocess.run`. Its clock reads
-2026-12-05 10:00:00 +0100 (SERVER_CLOCK). It recognises ssh.RESOLVE_ALL and tools.declared.READ_FILES by their
-template and answers them from `links`, `missing` and `files`, and it fails every script that holds a part listed in
-`failing`.
+2026-12-05 10:00:00 +0100 (SERVER_CLOCK). It recognises ssh.RESOLVE_ALL, tools.declared.READ_FILES and the include
+scripts tools.declared.INCLUDE_MATCHES and INCLUDED_LINES by their template and answers them from `links`, `missing`
+and `files`; tools.sites.TLS_HANDSHAKES from `openssl` and `handshakes`. It fails every script that holds a part
+listed in `failing`.
 
 The sample outputs live in tests/samples/. `site_configuration` and `apache_configuration` are what
 tools.declared.CONFIGURATION prints on a small nginx and PHP-FPM host, and on an Apache host with the PHP module.
@@ -13,6 +14,7 @@ tools.declared.CONFIGURATION prints on a small nginx and PHP-FPM host, and on an
 """
 from __future__ import annotations
 
+import fnmatch
 import json
 import posixpath
 import re
@@ -30,8 +32,9 @@ from servergate.inventory import Inventory
 from servergate.script import Script
 from servergate.ssh import PREAMBLE, RESOLVE_ALL, SSH
 from servergate.tools import Context, registered
-from servergate.tools.declared import CONFIGURATION, READ_FILES
+from servergate.tools.declared import CONFIGURATION, INCLUDE_MATCHES, INCLUDED_LINES, READ_FILES
 from servergate.tools.node import DISCOVERY
+from servergate.tools.sites import TLS_HANDSHAKES
 
 ALIASES = ["acme-preprod", "acme-prod", "acme-root", "other-prod"]
 NETWORK_CLIENTS = {"ssh", "scp", "sftp", "rsync"}
@@ -50,9 +53,15 @@ SAMPLES = Path(__file__).parent / "samples"
 
 
 def rendered(script: Script) -> re.Pattern[str]:
-    """Every text that `script` renders to, each placeholder captured as the quoted value it was given."""
-    parts = [re.escape(literal) + (f"(?P<{name}>{QUOTED})" if name else "")
-             for literal, name, _, _ in string.Formatter().parse(script.template)]
+    """Every text that `script` renders to, each placeholder captured as the quoted value it was given; a placeholder
+    written twice holds the same value both times."""
+    parts: list[str] = []
+    seen: set[str] = set()
+    for literal, name, _, _ in string.Formatter().parse(script.template):
+        parts.append(re.escape(literal))
+        if name:
+            parts.append(f"(?P={name})" if name in seen else f"(?P<{name}>{QUOTED})")
+            seen.add(name)
     return re.compile("".join(parts))
 
 
@@ -65,9 +74,20 @@ def sample(name: str) -> str:
     return (SAMPLES / name).read_text(encoding="utf-8")
 
 
-# The two scripts that send a list of paths, one per line, and print each answer after a marker line.
+# The scripts that send a list of paths, patterns or targets, one per line, and print each answer after a marker line.
 RESOLVE_ALL_TEXT = rendered(RESOLVE_ALL)
 READ_FILES_TEXT = rendered(READ_FILES)
+INCLUDE_MATCHES_TEXT = rendered(INCLUDE_MATCHES)
+INCLUDED_LINES_TEXT = rendered(INCLUDED_LINES)
+TLS_HANDSHAKES_TEXT = rendered(TLS_HANDSHAKES)
+# What `openssl s_client` and `openssl x509` print, as TLS_HANDSHAKES keeps them, for acme.example: Let's Encrypt's
+# R3 after the site's certificate, which expires on 2027-03-01, 86 days after SERVER_CLOCK.
+HANDSHAKE = ("{marker} rc 0\n 0 s:CN = acme.example\n   i:C = US, O = Let's Encrypt, CN = R3\n"
+             " 1 s:C = US, O = Let's Encrypt, CN = R3\n   i:C = US, O = Internet Security Research Group, "
+             "CN = ISRG Root X1\nVerify return code: 0 (ok)\nsubject=CN = acme.example\n"
+             "issuer=C = US, O = Let's Encrypt, CN = R3\nnotBefore=Dec  1 12:00:00 2026 GMT\n"
+             "notAfter=Mar  1 12:00:00 2027 GMT\nX509v3 Subject Alternative Name: \n"
+             "    DNS:acme.example, DNS:www.acme.example\n")
 
 
 class Toolbox:
@@ -90,6 +110,8 @@ class FakeHost:
         self.scripts: dict[str, tuple[int, str]] = {}   # exact script -> (exit code, output)
         self.failing: dict[str, tuple[int, str]] = {}   # part of a script -> (exit code, output) of every script with it
         self.missing: set[str] = set()           # paths `readlink -f` cannot resolve
+        self.openssl = "OpenSSL 3.0.13 30 Jan 2024"   # what `openssl version` prints
+        self.handshakes: dict[str, str] = {}     # target `name|address|port` -> what TLS_HANDSHAKES prints for it
         self.calls: list[str] = []               # scripts that reached the host
         self.argv: list[list[str]] = []          # every ssh command line
         self.env: list[dict] = []
@@ -119,6 +141,15 @@ class FakeHost:
             match = batch.fullmatch(script)
             if match:
                 return self.batch(value(match["paths"]).split("\n"), value(match["marker"]), reads)
+        match = INCLUDE_MATCHES_TEXT.fullmatch(script)
+        if match:
+            return self.include_matches(value(match["patterns"]).split("\n"), value(match["marker"]))
+        match = INCLUDED_LINES_TEXT.fullmatch(script)
+        if match:
+            return self.included_lines(value(match["paths"]).split("\n"), value(match["marker"]))
+        match = TLS_HANDSHAKES_TEXT.fullmatch(script)
+        if match:
+            return self.tls(value(match["targets"]).split("\n"), value(match["marker"]))
         if script.startswith(CLOCK_SCRIPT):
             rc, out = self.answer(script[len(CLOCK_SCRIPT):])
             return rc, f"{SERVER_CLOCK}\n{out}"
@@ -189,6 +220,45 @@ class FakeHost:
                         if line.strip().lower().startswith("passenger")]
             else:
                 out.append(content[:262144] + "\n")
+        return 0, "".join(out)
+
+    def glob(self, pattern: str) -> list[str]:
+        """The paths of `files` and `links` that a shell glob expands `pattern` to, sorted: `*` never crosses a `/`."""
+        wanted = pattern.split("/")
+        return sorted(path for path in {*self.files, *self.links}
+                      if len(path.split("/")) == len(wanted)
+                      and all(fnmatch.fnmatchcase(part, glob) for part, glob in zip(path.split("/"), wanted)))
+
+    def include_matches(self, patterns: list[str], marker: str) -> tuple[int, str]:
+        """tools.declared.INCLUDE_MATCHES: each pattern, then each path it expands to and where it resolves."""
+        out: list[str] = []
+        for pattern in patterns:
+            out.append(f"{marker} pattern {pattern}|\n")
+            for path in self.glob(pattern):
+                out.append(f"{marker} match {path}|\n{self.links.get(path, posixpath.normpath(path))}|\n")
+        return 0, "".join(out)
+
+    def included_lines(self, paths: list[str], marker: str) -> tuple[int, str]:
+        """tools.declared.INCLUDED_LINES: the active lines of each file, as file:line:content."""
+        out: list[str] = []
+        for path in paths:
+            content = self.files.get(path)
+            if content is None:
+                out.append(f"{marker} other {path}\n")
+                continue
+            out += [f"{path}:{number}:{line}\n" for number, line in enumerate(content.splitlines(), 1)
+                    if line.strip() and not line.strip().startswith(("#", ";"))]
+        return 0, "".join(out)
+
+    def tls(self, targets: list[str], marker: str) -> tuple[int, str]:
+        """tools.sites.TLS_HANDSHAKES: the clock, the OpenSSL version, then each handshake of `handshakes`; a target
+        it does not hold is refused, as a port where nothing listens."""
+        out = [f"{SERVER_CLOCK}\n@@ openssl {self.openssl}\n"]
+        if not self.openssl.startswith(("OpenSSL 1.1.1", "OpenSSL 3")):
+            return 0, "".join(out)
+        for target in targets:
+            out.append(f"{marker} target {target}\n")
+            out.append(self.handshakes.get(target, "{marker} rc 1\nconnect:errno=111\n").format(marker=marker))
         return 0, "".join(out)
 
     def commands(self) -> list[str]:

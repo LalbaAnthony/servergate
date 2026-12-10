@@ -25,7 +25,8 @@ All tests in `tests/` are offline. In `conftest.py`, every test runs with an emp
 | `test_tools_*.py`    | One file per module of `tools/` (`sites`, `node`, `logs`, `php`, `web_server`, `system`, `deployed`, `wordpress`, and `declared`, which holds no tool): what each tool sends and what it returns |
 | `test_confparse.py`  | Sections of a script's output, `file:line:content` lines and the others, the file of a source, `[section]` headers and `grep -n` lines, the seal of a line |
 | `test_logsource.py`  | The path of a declared log: quotes, `${APACHE_LOG_DIR}`, the Apache ServerRoot, pipes, syslog, variables, wildcards, devices |
-| `test_webconfig.py`  | Parsing of nginx, Apache, PHP ini and PHP-FPM lines, site-to-pool joins, the order of PHP settings, declared logs, proxy backends, Passenger                                            |
+| `test_webconfig.py`  | Parsing of nginx, Apache, PHP ini and PHP-FPM lines, site-to-pool joins, the order of PHP settings, declared logs, proxy backends, Passenger, the lines of included files in their place, Plesk and cPanel PHP builds |
+| `test_certificates.py` | The handshakes of `tls_certificates` from the sites (TLS addresses, the name sent, the bound), the output of `openssl`, validity dates read without the locale, the names covered, the reply |
 | `test_nodeconfig.py` | Parsing of processes, sockets, Node.js installations, PM2 homes and dumps, `package.json`; the joins of `node_apps` and its replies; the logs a PM2 app writes |
 | `test_systemd.py`    | Unit files and drop-ins, continuations, `ExecStart` words, where standard output and error go, journal names, cgroup units                                                              |
 | `test_pm2.py`        | Entries of `dump.pm2` and `pm2 jlist`, the JSON after text that `pm2` prints first                                                                                                      |
@@ -36,7 +37,7 @@ All tests in `tests/` are offline. In `conftest.py`, every test runs with an emp
 | `test_permissions.py` | `stat` chains of each path, the groups of each user, which component denies and why |
 | `test_manifest.py`   | The host manifest, the local walk with the same exclusions and bounds, the comparison |
 | `test_script.py`     | `Script.render()`: quoting, accepted types, placeholders; `SSH` refusing a script that was not rendered                                                                                 |
-| `test_policy.py`     | Host patterns, readable paths, declared logs and their rotations, the logs next to a docroot, secret file names, docroots, per-directory PHP files, application and PM2 files, WordPress, uploads and Composer files, journal units, the roots and repository directories of `drift` |
+| `test_policy.py`     | Host patterns, readable paths and the panel roots, included files, declared logs and their rotations, the logs next to a docroot, secret file names, docroots, per-directory PHP files, application and PM2 files, WordPress, uploads and Composer files, journal units, the roots and repository directories of `drift` |
 | `test_output.py`     | Secret patterns, JSON redaction, linear time on long lines, clipping, the `grep` filter, the `REFUSED` / `NOT FOUND` / `exit N` replies, the tool registry                              |
 | `test_config.py`     | Environment parsing                                                                                                                                                                     |
 | `test_structure.py`  | The layout rules behind the invariants of [security.md](security.md), and the offline guard                                                                                             |
@@ -44,9 +45,9 @@ All tests in `tests/` are offline. In `conftest.py`, every test runs with an emp
 | `test_cli.py`        | Command wiring, `serve` with an invalid configuration, `hosts`                                                                                                                          |
 | `test_spec.py`       | The release spec, the `uvx` commands written and printed, the repository URL in the documentation                                                                                       |
 
-Thirteen tests run the remote scripts under the local `sh`; they are skipped on Windows. The `sh -n` syntax check of every script runs wherever an `sh` is on `PATH`, Git Bash included. On Windows with Docker, the whole suite runs on Linux from a copy of the checkout, so the container writes nothing into it: `docker run --rm -v "<checkout>:/src:ro" ghcr.io/astral-sh/uv:python3.12-bookworm sh -c "cp -r /src /w && rm -rf /w/.venv && cd /w && uv run pytest"`.
+Sixteen tests run the remote scripts under the local `sh`; they are skipped on Windows. The `sh -n` syntax check of every script runs wherever an `sh` is on `PATH`, Git Bash included. On Windows with Docker, the whole suite runs on Linux from a copy of the checkout, so the container writes nothing into it: `docker run --rm -v "<checkout>:/src:ro" ghcr.io/astral-sh/uv:python3.12-bookworm sh -c "cp -r /src /w && rm -rf /w/.venv && cd /w && uv run pytest"`.
 
-CI runs the offline tests only on a push to `main` (`release.flow.yml`): a change to a remote script made on Windows runs those thirteen tests on Linux before it is merged. A change meant to move or rename a `Script` constant without changing its text compares the templates that `test_scripts.all_scripts()` collects, before and after: the audit log and the write tripwire read that text. A change to the text of a script calls for a live check.
+CI runs the offline tests only on a push to `main` (`release.flow.yml`): a change to a remote script made on Windows runs those sixteen tests on Linux before it is merged. A change meant to move or rename a `Script` constant without changing its text compares the templates that `test_scripts.all_scripts()` collects, before and after: the audit log and the write tripwire read that text. A change to the text of a script calls for a live check.
 
 ## Live check
 
